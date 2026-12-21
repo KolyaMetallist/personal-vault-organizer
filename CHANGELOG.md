@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `./bin/vault plan` now optionally calls the DIAL batch classifier (`scripts/core/dial_api.py`, `classify_needs_llm_batch`) for the `needs_llm` tail when `dial_api.enabled` is set in `config.local.yaml`, merging its `suggested_target_rel_path`, `suggested_category`, `confidence`, and `rationale` fields into the matching `reports/needs_llm.json` rows; a DIAL failure is logged to stderr and never stops the rest of `plan`; the `never_send_to_llm` exclusion is enforced by one shared filter function (`_needs_llm_candidates`) feeding both the DIAL request body and the report file, so the predicate is defined in exactly one place; items are currently classified from file name and source path alone, since nothing in this codebase extracts document text yet to fill the optional `text_excerpt` field `classify_needs_llm_batch` already accepts
+- `./bin/vault plan --dial`/`--no-dial` and `./bin/vault intake --dial`/`--no-dial` override `dial_api.enabled` from config for one run only, without editing `config.local.yaml`; the `vault-scan` and `vault-intake` Claude Code skills now ask a plain yes/no question before each run and pass the matching flag explicitly, so an interactive session never silently falls back to whatever the static config flag happens to be
 
 ## [0.1.0] - 2026-12-21
 

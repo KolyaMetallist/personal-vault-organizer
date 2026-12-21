@@ -40,7 +40,14 @@ def _build_parser() -> argparse.ArgumentParser:
     audit_parser.add_argument("--include-shared", action="store_true", help="Include sharedWithMe items.")
     audit_parser.add_argument("--download-unique", action="store_true", help="Download BINARY_UNIQUE_IN_DRIVE files.")
 
-    subparsers.add_parser("plan", help="Build the migration plan and reports.")
+    plan_parser = subparsers.add_parser("plan", help="Build the migration plan and reports.")
+    plan_parser.add_argument(
+        "--dial",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Force the optional DIAL batch classifier on (--dial) or off (--no-dial) for "
+        "this run only, overriding dial_api.enabled from config.",
+    )
 
     apply_parser = subparsers.add_parser("apply", help="Lay files out under the vault root.")
     apply_parser.add_argument("--mode", choices=["clone", "copy"], default="clone")
@@ -52,7 +59,14 @@ def _build_parser() -> argparse.ArgumentParser:
     sync_parser.add_argument("--target", choices=["gdrive", "onedrive", "ext250", "nas"], default=None)
     sync_parser.add_argument("--execute", action="store_true", help="Without this flag, sync is a dry-run.")
 
-    subparsers.add_parser("intake", help="Incrementally scan and plan new inbox files.")
+    intake_parser = subparsers.add_parser("intake", help="Incrementally scan and plan new inbox files.")
+    intake_parser.add_argument(
+        "--dial",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Force the optional DIAL batch classifier on (--dial) or off (--no-dial) for "
+        "this run only, overriding dial_api.enabled from config.",
+    )
     subparsers.add_parser("status", help="Print a summary of the vault database.")
 
     return parser
@@ -143,11 +157,33 @@ def cmd_gdrive_audit(args: argparse.Namespace, config: dict, conn: sqlite3.Conne
     return 0
 
 
-def cmd_plan(_args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
+def _config_with_dial_override(config: dict, override: bool | None) -> dict:
+    """Return `config` with `dial_api.enabled` forced to `override` for one CLI invocation.
+
+    Args:
+        config: Loaded configuration.
+        override: `True`/`False` to force the DIAL batch classifier on or off for
+            this run only, or `None` to leave `dial_api.enabled` as configured.
+
+    Returns:
+        `config` unchanged when `override` is None; otherwise a shallow copy with
+        `dial_api` also shallow-copied and `enabled` set to `override`, so the
+        caller's own config dict is never mutated.
+    """
+    if override is None:
+        return config
+    dial_config = dict(config.get("dial_api") or {})
+    dial_config["enabled"] = override
+    return {**config, "dial_api": dial_config}
+
+
+def cmd_plan(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
     """Handle `vault plan`.
 
     Args:
-        _args: Parsed CLI arguments (unused).
+        args: Parsed CLI arguments; `args.dial` overrides `dial_api.enabled` for
+            this run only when it is True or False, or leaves it as configured
+            when None.
         config: Loaded configuration.
         conn: Open database connection.
 
@@ -156,7 +192,7 @@ def cmd_plan(_args: argparse.Namespace, config: dict, conn: sqlite3.Connection) 
     """
     rules = common.load_rules()
     media_filter = common.load_media_filter()
-    result = plan_mod.build_plan(conn, config, rules, media_filter)
+    result = plan_mod.build_plan(conn, _config_with_dial_override(config, args.dial), rules, media_filter)
     print(
         f"total={result.total_files} duplicates={result.duplicates} bundles={result.bundles} "
         f"needs_llm={result.needs_llm} excluded_media={result.excluded_media} "
@@ -236,11 +272,13 @@ def cmd_sync(args: argparse.Namespace, config: dict) -> int:
     return 0
 
 
-def cmd_intake(_args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
+def cmd_intake(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
     """Handle `vault intake`: scan inbox-like locations, then re-plan.
 
     Args:
-        _args: Parsed CLI arguments (unused).
+        args: Parsed CLI arguments; `args.dial` overrides `dial_api.enabled` for
+            this run only when it is True or False, or leaves it as configured
+            when None.
         config: Loaded configuration.
         conn: Open database connection.
 
@@ -251,8 +289,11 @@ def cmd_intake(_args: argparse.Namespace, config: dict, conn: sqlite3.Connection
     print(f"[inbox] seen={stat.files_seen} new={stat.files_new} updated={stat.files_updated}")
     rules = common.load_rules()
     media_filter = common.load_media_filter()
-    result = plan_mod.build_plan(conn, config, rules, media_filter)
-    print(f"Re-planned: total={result.total_files} needs_llm={result.needs_llm}")
+    result = plan_mod.build_plan(conn, _config_with_dial_override(config, args.dial), rules, media_filter)
+    print(
+        f"Re-planned: total={result.total_files} needs_llm={result.needs_llm} "
+        f"dial_classified={result.dial_classified}"
+    )
     return 0
 
 
