@@ -1,0 +1,40 @@
+# Heuristics `vault plan` uses to separate ordinary camera photos/videos
+# ("regular_media" - excluded from MyVault and listed in
+# reports/excluded_media_report.csv for a future photo-archive project) from
+# documents, diagrams, and repair photos that belong in MyVault. Loaded by
+# `common.load_media_filter`. `keep_exceptions` is meant to be checked first
+# and to override an otherwise-matching `regular_media` classification.
+regular_media_extensions:
+  - '.heic'
+  - '.jpg'
+  - '.jpeg'
+  - '.png'
+  - '.mov'
+  - '.mp4'
+  - '.3gp'
+  - '.avi'
+
+regular_media_filename_patterns:
+  - '^IMG_\d+'
+  - '^MVIMG_\d+'
+  - '^VID_\d+'
+
+regular_media_source_dirs:
+  - 'Downloads'
+  - 'DCIM'
+
+keep_exceptions:
+  path_patterns:
+    - 'дуэт'
+    - 'LABS'
+    - 'ремонт'
+    - 'repair'
+    - 'скан'
+    - 'scan'
+    - 'схем'
+    - 'diagram'
+  filename_patterns:
+    - 'scan'
+    - 'скан'
+    - 'screenshot'
+    - 'снимок'

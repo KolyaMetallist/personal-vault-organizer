@@ -1,0 +1,36 @@
+# Local machine-specific configuration (contains real filesystem paths)
+config/config.local.yaml
+
+# Your own classification rules and folder tree - machine-specific, since
+# customizing them means filling in real names, accounts, and categories.
+# Copy config/rules.example.yaml -> config/rules.yaml and
+# config/taxonomy.example.yaml -> config/taxonomy.yaml, then edit those copies.
+config/rules.yaml
+config/taxonomy.yaml
+
+# Original Russian design-doc drafts - kept locally only; they reference real
+# personal/legal/financial specifics that the published .en.md versions generalize
+architecture_and_taxonomy.ru.md
+project_spec_for_harness.ru.md
+migration_and_bootstrap_prompt.ru.md
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+.venv/
+
+# IDE / editor
+.idea/
+*.iml
+.vscode/
+*.code-workspace
+
+# Generated reports (recreated by `./bin/vault plan` / `gdrive-audit`)
+reports/*
+!reports/README.md
+
+# macOS
+.DS_Store

@@ -1,0 +1,71 @@
+# Copy this file to config.local.yaml (next to it) and edit the paths below.
+# config.local.yaml is machine-specific and is listed in .gitignore - it is
+# never committed, because it contains real filesystem paths.
+#
+# `./bin/vault init` creates config.local.yaml from this template
+# automatically on first run if it does not already exist.
+
+# Where the organized archive will live. Created on `vault init` if missing.
+vault_root: "~/MyVault"
+
+# Path to the SQLite index, relative to vault_root.
+db_path: "_META/vault.db"
+
+# Sources that `vault scan` walks read-only. source_id should be one of:
+# work_mac, personal_mac, family_member_laptop, ext_250gb, gdrive_legacy, inbox.
+# Add one entry per folder you want scanned; set enabled: false to skip it
+# without deleting the entry.
+sources:
+  - source_id: work_mac
+    path: "~/Documents"
+    enabled: false
+  - source_id: work_mac
+    path: "~/bank"
+    enabled: false
+  - source_id: personal_mac
+    path: "/Volumes/PersonalMac/Documents"
+    enabled: false
+  - source_id: family_member_laptop
+    path: "/Volumes/FamilyMemberLaptop"
+    enabled: false
+  - source_id: ext_250gb
+    path: "/Volumes/EXT250"
+    enabled: false
+
+# Extra locations `vault intake` scans in addition to the sources above.
+# Optional - if omitted, intake defaults to ~/Downloads, <vault_root>/00_INBOX
+# and <vault_root>/00_Inbox_Staging/from_gdrive_legacy.
+# inbox_paths:
+#   - "~/Downloads"
+
+# Legacy Google Drive, audited read-only via `rclone lsjson --hash -R`.
+# Configure the remote first with `rclone config` (type: drive).
+gdrive_legacy:
+  rclone_remote: "gdrive_legacy"
+  include_shared: false
+
+# Backup/sync targets used by `vault sync`. Every target defaults to a
+# dry-run; pass --execute to actually transfer data.
+sync_targets:
+  gdrive:
+    rclone_remote: "gdrive_legacy"
+    target_root: "My Drive/PersonalVault_v1"
+  onedrive:
+    rclone_remote: "onedrive_work"
+    target_root: "PersonalVault_v1"
+  ext250:
+    mount_path: "/Volumes/EXT250"
+  nas:
+    host: "nas.example.lan"
+    port: 22
+    user: "changeme"
+    remote_path: "/volume1/Backups/PersonalVault_v1"
+
+# Optional LLM proxy batch classifier for the `needs_llm` tail from `vault plan`.
+# The API key is never stored here - it is read from the macOS Keychain via
+# `security find-generic-password -s LLM_PROXY_API_KEY -w`.
+llm_proxy:
+  enabled: false
+  base_url: "https://your-llm-proxy.example.com"
+  model: "claude-haiku-5-5"
+  keychain_service: "LLM_PROXY_API_KEY"

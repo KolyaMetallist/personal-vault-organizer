@@ -1,0 +1,377 @@
+"""Shared, dependency-light helpers used by every `scripts.core` module.
+
+This module centralizes configuration loading, hashing, macOS date handling,
+Keychain access, disk-space checks, and pattern matching so that individual
+command modules (`scan`, `plan`, `apply`, ...) stay focused on their own
+logic. The only non-stdlib dependency anywhere in this project (PyYAML) is
+isolated to the two functions below (`load_yaml` / `dump_yaml`).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import shutil
+import subprocess
+from datetime import datetime
+from pathlib import Path
+
+try:
+    import yaml
+
+    _YAML_IMPORT_ERROR: ImportError | None = None
+except ImportError as exc:  # pragma: no cover - exercised only when PyYAML is missing
+    yaml = None  # type: ignore[assignment]
+    _YAML_IMPORT_ERROR = exc
+
+DEFAULT_CONFIG_REL_PATH = Path("config/config.local.yaml")
+EXAMPLE_CONFIG_REL_PATH = Path("config/config.local.example.yaml")
+DEFAULT_DB_REL_PATH = "_META/vault.db"
+
+# rules.yaml/taxonomy.yaml hold the user's own classification categories and
+# folder tree, which can reference real personal specifics - so, like
+# config.local.yaml, they are machine-specific and git-ignored. Each ships
+# with a generic, committed *.example.yaml counterpart to copy and customize.
+RULES_REL_PATH = Path("config/rules.yaml")
+RULES_EXAMPLE_REL_PATH = Path("config/rules.example.yaml")
+TAXONOMY_REL_PATH = Path("config/taxonomy.yaml")
+TAXONOMY_EXAMPLE_REL_PATH = Path("config/taxonomy.example.yaml")
+
+
+class VaultConfigError(Exception):
+    """Raised when configuration is missing, malformed, or incomplete."""
+
+
+class InsufficientDiskSpaceError(Exception):
+    """Raised by `disk_space_guard` when the target volume lacks free space."""
+
+
+def _require_yaml() -> None:
+    """Fail with an actionable message if PyYAML is not installed.
+
+    Raises:
+        VaultConfigError: If PyYAML could not be imported.
+    """
+    if yaml is None:
+        raise VaultConfigError(
+            "PyYAML is required but not installed. Run "
+            "scripts/shortcuts/00_setup.command, or "
+            "`python3 -m pip install --user -r requirements.txt`."
+        ) from _YAML_IMPORT_ERROR
+
+
+def get_repo_root() -> Path:
+    """Return the absolute path to the repository root.
+
+    Returns:
+        The directory containing `bin/`, `scripts/`, `config/`, etc.
+    """
+    return Path(__file__).resolve().parent.parent.parent
+
+
+def ensure_parent_dir(path: Path) -> None:
+    """Create the parent directory of `path` if it does not already exist.
+
+    Args:
+        path: File path whose parent directory should exist.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+
+def load_yaml(path: Path) -> dict:
+    """Load a YAML file as a dict.
+
+    Args:
+        path: Path to a YAML file.
+
+    Returns:
+        The parsed document, or an empty dict if the file is empty.
+
+    Raises:
+        VaultConfigError: If PyYAML is not installed.
+        FileNotFoundError: If `path` does not exist.
+    """
+    _require_yaml()
+    with path.open("r", encoding="utf-8") as fh:
+        data = yaml.safe_load(fh)
+    return data or {}
+
+
+def dump_yaml(data: dict, path: Path) -> None:
+    """Write `data` to `path` as YAML, creating parent directories as needed.
+
+    Args:
+        data: Mapping to serialize.
+        path: Destination file path.
+
+    Raises:
+        VaultConfigError: If PyYAML is not installed.
+    """
+    _require_yaml()
+    ensure_parent_dir(path)
+    with path.open("w", encoding="utf-8") as fh:
+        yaml.safe_dump(data, fh, allow_unicode=True, sort_keys=False)
+
+
+def load_config(config_path: Path | None = None) -> dict:
+    """Load the local machine configuration.
+
+    Args:
+        config_path: Explicit path to a config file. Defaults to
+            `config/config.local.yaml` under the repo root.
+
+    Returns:
+        The parsed configuration mapping.
+
+    Raises:
+        VaultConfigError: If no config file exists at the resolved path.
+    """
+    path = config_path or (get_repo_root() / DEFAULT_CONFIG_REL_PATH)
+    if not path.exists():
+        raise VaultConfigError(
+            f"No config found at {path}. Run `./bin/vault init` first "
+            f"(or copy {EXAMPLE_CONFIG_REL_PATH} to {DEFAULT_CONFIG_REL_PATH} and edit it)."
+        )
+    return load_yaml(path)
+
+
+def load_rules(repo_root: Path | None = None) -> dict:
+    """Load `config/rules.yaml`.
+
+    Args:
+        repo_root: Repository root override, mainly for tests.
+
+    Returns:
+        The parsed rules document (`categories`, `never_send_to_llm`,
+        `never_sync_to_onedrive`).
+
+    Raises:
+        VaultConfigError: If no rules file exists at the resolved path.
+    """
+    root = repo_root or get_repo_root()
+    path = root / RULES_REL_PATH
+    if not path.exists():
+        raise VaultConfigError(
+            f"No rules found at {path}. Copy {RULES_EXAMPLE_REL_PATH} to "
+            f"{RULES_REL_PATH} and customize it for your own files."
+        )
+    return load_yaml(path)
+
+
+def load_taxonomy(repo_root: Path | None = None) -> dict:
+    """Load `config/taxonomy.yaml`.
+
+    Args:
+        repo_root: Repository root override, mainly for tests.
+
+    Returns:
+        The parsed taxonomy tree document.
+
+    Raises:
+        VaultConfigError: If no taxonomy file exists at the resolved path.
+    """
+    root = repo_root or get_repo_root()
+    path = root / TAXONOMY_REL_PATH
+    if not path.exists():
+        raise VaultConfigError(
+            f"No taxonomy found at {path}. Copy {TAXONOMY_EXAMPLE_REL_PATH} to "
+            f"{TAXONOMY_REL_PATH} and customize it for your own files."
+        )
+    return load_yaml(path)
+
+
+def load_media_filter(repo_root: Path | None = None) -> dict:
+    """Load `config/media_filter.yaml`.
+
+    Args:
+        repo_root: Repository root override, mainly for tests.
+
+    Returns:
+        The parsed media-filter heuristics document.
+    """
+    root = repo_root or get_repo_root()
+    return load_yaml(root / "config" / "media_filter.yaml")
+
+
+def get_vault_root(config: dict) -> Path:
+    """Resolve the vault root directory from configuration.
+
+    Args:
+        config: Parsed `config.local.yaml` mapping.
+
+    Returns:
+        Absolute, expanded path to the vault root.
+
+    Raises:
+        VaultConfigError: If `vault_root` is missing from `config`.
+    """
+    raw = config.get("vault_root")
+    if not raw:
+        raise VaultConfigError("config.local.yaml is missing the required key 'vault_root'.")
+    return Path(raw).expanduser().resolve()
+
+
+def get_db_path(config: dict) -> Path:
+    """Resolve the SQLite database path from configuration.
+
+    Args:
+        config: Parsed `config.local.yaml` mapping.
+
+    Returns:
+        Absolute path to `_META/vault.db` under the vault root.
+    """
+    db_rel = config.get("db_path", DEFAULT_DB_REL_PATH)
+    return get_vault_root(config) / db_rel
+
+
+def hash_file_both(path: Path, chunk_size: int = 1 << 20) -> tuple[str, str]:
+    """Compute SHA-256 and MD5 digests of a file in a single read pass.
+
+    Args:
+        path: File to hash.
+        chunk_size: Bytes read per iteration.
+
+    Returns:
+        A `(sha256_hex, md5_hex)` tuple.
+    """
+    sha256 = hashlib.sha256()
+    md5 = hashlib.md5()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(chunk_size), b""):
+            sha256.update(chunk)
+            md5.update(chunk)
+    return sha256.hexdigest(), md5.hexdigest()
+
+
+def sha256_file(path: Path, chunk_size: int = 1 << 20) -> str:
+    """Compute the SHA-256 digest of a file.
+
+    Args:
+        path: File to hash.
+        chunk_size: Bytes read per iteration.
+
+    Returns:
+        Hex-encoded SHA-256 digest.
+    """
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(chunk_size), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def md5_file(path: Path, chunk_size: int = 1 << 20) -> str:
+    """Compute the MD5 digest of a file (used to match Google Drive's md5Checksum).
+
+    Args:
+        path: File to hash.
+        chunk_size: Bytes read per iteration.
+
+    Returns:
+        Hex-encoded MD5 digest.
+    """
+    digest = hashlib.md5()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(chunk_size), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def get_orig_dates(path: Path) -> tuple[str, str]:
+    """Read a file's original creation and modification timestamps.
+
+    Falls back to `st_mtime` for creation time on platforms without
+    `st_birthtime`.
+
+    Args:
+        path: File to inspect.
+
+    Returns:
+        A `(created_at_orig, modified_at_orig)` tuple of ISO 8601 strings.
+    """
+    st = path.stat()
+    birthtime = getattr(st, "st_birthtime", None)
+    created = datetime.fromtimestamp(birthtime if birthtime is not None else st.st_mtime).isoformat()
+    modified = datetime.fromtimestamp(st.st_mtime).isoformat()
+    return created, modified
+
+
+def read_keychain_secret(service_name: str) -> str | None:
+    """Read a secret from the macOS Keychain.
+
+    Never logs or returns partial output on failure; callers must not print
+    the returned value.
+
+    Args:
+        service_name: The `-s` service name used when the secret was stored
+            (e.g. `LLM_PROXY_API_KEY`).
+
+    Returns:
+        The secret value, or None if it is not present or Keychain access
+        failed for any reason.
+    """
+    try:
+        result = subprocess.run(
+            ["security", "find-generic-password", "-s", service_name, "-w"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    secret = result.stdout.strip()
+    return secret or None
+
+
+def disk_space_guard(target_path: Path, required_bytes: int, *, label: str = "") -> None:
+    """Ensure a volume has enough free space before a write-heavy operation.
+
+    Args:
+        target_path: Path on the volume to check (need not exist yet).
+        required_bytes: Minimum number of free bytes required.
+        label: Optional human-readable description of the operation, used
+            only in the error message.
+
+    Raises:
+        InsufficientDiskSpaceError: If free space is below `required_bytes`.
+    """
+    probe = target_path if target_path.exists() else target_path.parent
+    usage = shutil.disk_usage(probe)
+    if usage.free < required_bytes:
+        suffix = f" for {label}" if label else ""
+        raise InsufficientDiskSpaceError(
+            f"Not enough free space{suffix}: need {required_bytes / 1e9:.2f} GB, "
+            f"have {usage.free / 1e9:.2f} GB free at {probe}."
+        )
+
+
+def is_same_volume(path_a: Path, path_b: Path) -> bool:
+    """Check whether two paths live on the same filesystem volume.
+
+    Args:
+        path_a: First path (need not exist).
+        path_b: Second path (need not exist).
+
+    Returns:
+        True if both paths resolve to the same device ID.
+    """
+    probe_a = path_a if path_a.exists() else path_a.parent
+    probe_b = path_b if path_b.exists() else path_b.parent
+    return probe_a.stat().st_dev == probe_b.stat().st_dev
+
+
+def match_any_pattern(patterns: list[str], text: str) -> bool:
+    """Check whether any regex in `patterns` matches `text`.
+
+    Args:
+        patterns: Regular expressions, matched case-insensitively with
+            `re.search` (not anchored).
+        text: Text to test, typically a POSIX-style source path.
+
+    Returns:
+        True if at least one pattern matches.
+    """
+    return any(re.search(pattern, text, re.IGNORECASE) for pattern in patterns)

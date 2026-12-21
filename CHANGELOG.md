@@ -1,0 +1,68 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-21
+
+### Added
+- `./bin/vault init` — checks the target volume and free space, creates `_META/vault.db` and a `config/config.local.yaml` template
+- `./bin/vault scan [--source ID]` — read-only walk of configured sources; computes SHA-256 and MD5, extracts `birthtime`/`mtime`, and detects File Bundling
+- `./bin/vault gdrive-audit [--include-shared] [--download-unique]` — read-only audit of legacy Google Drive via `rclone`/Drive API; sorts files into 4 buckets and writes a CSV and HTML report
+- `./bin/vault plan` — applies `config/rules.yaml` and `config/media_filter.yaml`, flags duplicates and `never_send_to_llm` files, writes `reports/migration_plan.csv`, `reports/needs_llm.json`, and `reports/taxonomy_diff.yaml`; `rules.yaml` and `taxonomy.yaml` are personal, git-ignored copies of the committed `config/rules.example.yaml`/`config/taxonomy.example.yaml` templates
+- `./bin/vault apply [--mode clone|copy] [--execute]` — lays planned files out under the vault root, preserving macOS dates; dry-run unless `--execute` is passed, and never deletes or moves an original file
+- `./bin/vault docs` — generates a `README.md` in each populated vault folder plus the self-contained `00_CATALOG_INDEX.html`
+- `./bin/vault sync [--target gdrive|onedrive|ext250|nas] [--execute]` — dry-run-by-default wrapper around `rsync`/`rclone` to back up the vault to one target
+- `./bin/vault intake` — incrementally scans inbox-like locations (`Downloads`, `00_INBOX`, `00_Inbox_Staging/from_gdrive_legacy`) and re-plans
+- `./bin/vault status` — prints a summary of totals, duplicates, bundles, `needs_llm` size, `gdrive-audit` status, and free disk space
+- SQLite-backed file catalog (`_META/vault.db`) recording dual SHA-256/MD5 hashes, `birthtime`/`mtime`, and File Bundling membership for every scanned file
+- Taxonomy-driven classification (`config/taxonomy.yaml`, `config/rules.yaml`, `config/media_filter.yaml`) with File Bundling protection that keeps signed `.asice` containers, and `.p7s` signatures with their base file, together — never renamed, never split across target folders
+- Dry-run-by-default safety model: `apply` and `sync` only write to disk or over the network when called with `--execute`, and no code path deletes or moves an original source file
+- Four narrow, mostly read-only agents (`agents/*.md`): `taxonomy-architect`, `doc-classifier`, `safety-reviewer`, and `catalog-curator` (the one agent allowed to edit already-generated vault `README.md` files)
+- Multi-harness adapters so the same four agents run under Claude Code (`CLAUDE.md`, `.claude/agents/*.md`), GitHub Copilot (`.github/copilot-instructions.md`, `.github/agents/*.agent.md`), and Google Antigravity (via the harness-agnostic `AGENTS.md`)
+- Claude Code skills (`skills/vault-scan.md`, `skills/vault-apply.md`, `skills/vault-intake.md`) wrapping the matching `./bin/vault` workflows; `vault-apply` always shows a dry-run summary and waits for explicit confirmation before re-running with `--execute`
+- `tests/test_vault.py` — unit tests (`unittest`) covering `scripts.core.bundle`, `scripts.core.common`, `scripts.core.db`, `scripts.core.gdrive_audit`, and `scripts.core.plan`, built entirely inside `tempfile.TemporaryDirectory` so no test touches real user data
+
+### Documentation
+- `README.md` rewritten with badges, a project-structure diagram, `bash`-fenced
+  commands for every shell step, and a section on using the project via Claude Code
+  skills and the four agents, not just the raw CLI
+- This `CHANGELOG.md`, `CONTRIBUTING.md`, and `LICENSE` (Apache License 2.0)
+- Column-aligned Markdown tables across `AGENTS.md`, `agents/*.md`, and the design docs
+- `AGENTS.md` consolidated as the single source of truth for the hard safety rules,
+  the CLI reference, and the agent roles; `CLAUDE.md` and
+  `.github/copilot-instructions.md` now import it instead of restating it
+- English translations of the three Russian-language design docs, with personal,
+  legal, and financial specifics generalized for public publication: `architecture_and_taxonomy.en.md`,
+  `project_spec_for_harness.en.md`, `migration_and_bootstrap_prompt.en.md` (the
+  original `.ru.md` drafts are kept locally and are not published)
+
+### Changed
+- `.gitignore` extended to also exclude IDE/editor service files (`.idea/`, `*.iml`,
+  `.vscode/`), plus the personal `config/rules.yaml` and `config/taxonomy.yaml`
+- `config/rules.yaml` and `config/taxonomy.yaml` split into a personal, git-ignored
+  file and a committed, generic `*.example.yaml` template (same pattern as
+  `config.local.yaml`/`config.local.example.yaml`), after the first version of these
+  files was found to contain real personal/legal/financial specifics baked into the
+  example categories; `common.load_rules`/`load_taxonomy` now raise an actionable
+  error pointing at the template if the personal copy is missing
+- Every real personal/legal/financial specific found in config files, code comments,
+  and docstrings (not just the three translated design docs) generalized the same
+  way: a deceased family member's name and case number, both banks, both property
+  nicknames, the insurer, the employer, and the internal AI-platform name that would
+  have re-identified the employer
+- A second, independent audit pass found further specifics the first redaction round
+  missed, since generalized the same way and renamed consistently across code, config,
+  and docs: the optional batch-classifier module and its environment/Keychain-key
+  naming, since the original name was a real, employer-identifying AI-platform
+  product; the specific city tied to the two already-pseudonymized properties,
+  dropped from their folder IDs and from prose; the specific alma mater, generalized
+  to a descriptive placeholder; and specific relocation-country and war-displacement
+  status wording, generalized to neutral terms
+
+[Unreleased]: https://github.com/KolyaMetallist/personal-vault-organizer/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/KolyaMetallist/personal-vault-organizer/releases/tag/v0.1.0

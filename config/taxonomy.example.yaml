@@ -1,0 +1,147 @@
+# Versionable MyVault/ tree (00-99), loaded by `common.load_taxonomy`.
+#
+# Copy this file to `taxonomy.yaml` (next to it) and adjust the node titles
+# and children for your own life. `taxonomy.yaml` is machine-specific and is
+# listed in .gitignore - it is never committed, because its node titles will
+# end up describing your own real property, family, and employer once you
+# customize it.
+#
+# This is a living document, not a frozen schema: `vault plan` compares what
+# it actually finds against this tree and proposes additions in
+# `reports/taxonomy_diff.yaml`. Each node is a folder (or, for the two 00_
+# entries without children, a single top-level file) under MyVault/.
+nodes:
+  - id: '00_INBOX'
+    title: 'Входящие (Downloads, Viber, почта) для регулярного разбора'
+
+  - id: '00_README_START_HERE.md'
+    title: 'Главная памятка на случай экстренной ситуации'
+
+  - id: '00_CATALOG_INDEX.html'
+    title: 'Автогенерируемый автономный каталог'
+
+  - id: '_META'
+    title: 'Служебные файлы (SQLite vault.db, логи, конфиги)'
+
+  - id: '01_IDENTITY_AND_PERSONAL'
+    title: 'Статичные личные документы'
+    children:
+      - id: '01_Passports_UA'
+        title: 'Внутренний и загранпаспорта'
+      - id: '02_Bulgaria_EU'
+        title: 'Blue Card, Лична карта, адресная регистрация, ЕГН/ЛНЧ'
+      - id: '03_Civil_Registry'
+        title: 'Свидетельство о рождении, военный билет, справки'
+      - id: '04_Tax_IDs_and_Keys'
+        title: 'ИНН (UA/BG), ЭЦП/ключи налоговых - только зашифрованный .dmg/7z'
+      - id: '05_Photos_for_Docs'
+        title: 'Официальные фото на документы'
+
+  - id: '02_FINANCE_AND_TAX'
+    title: 'Финансы, банки, налоги'
+    children:
+      - id: '01_Bank_Statements'
+        title: 'Выписки по годам (Bank A, Bank B, UA-банки)'
+      - id: '02_Salary_and_Income'
+        title: 'Справки о доходах, зарплатные ведомости, инвойсы'
+      - id: '03_Taxes_UA'
+        title: 'Декларации, ФОП/СПД, переписка с ГУГНС, справки резидента'
+      - id: '04_Taxes_BG'
+        title: 'Болгарские декларации, НАП'
+      - id: '05_Insurance'
+        title: 'Страховки (Insurer A, GreenCard, мед/авто)'
+      - id: '06_Receipts_and_Invoices'
+        title: 'Чеки, крупные покупки'
+
+  - id: '03_PROPERTY_AND_AUTO'
+    title: 'Недвижимость и транспорт, дробление по объектам'
+    children:
+      - id: '01_PropertyA'
+        title: 'Квартира A'
+        children:
+          - id: '01_Ownership_and_Docs'
+            title: 'Договоры, техпаспорт, ОСМД'
+          - id: '02_Renovation_and_Plan'
+            title: 'Проект, схемы, фото ремонта'
+          - id: '03_Utilities_and_Gov'
+            title: 'Коммуналка, ХТС, ГУГНС, Укртелеком'
+          - id: '04_Messages_and_Logs'
+            title: 'Переписки и скриншоты заявок'
+      - id: '02_PropertyB'
+        title: 'Квартира B'
+      - id: '03_Other_Property'
+        title: 'Другая собственность, земельные участки'
+      - id: '04_Auto'
+        title: 'Машина, ТО, GreenCard, штрафы'
+
+  - id: '04_MEDICAL'
+    title: 'Медицина по направлениям'
+    children:
+      - id: '00_General_and_Checkups'
+        title: 'Общие анализы, прививки, COVID'
+      - id: '01_Knee_and_Legs'
+        title: 'Колено'
+      - id: '02_Arm_and_Shoulders'
+        title: 'Рука'
+      - id: '03_Abdomen_and_GI'
+        title: 'Живот, УЗИ, гастроэнтерология'
+      - id: '04_ENT_and_Nose'
+        title: 'Нос, ЛОР, ОРВИ'
+      - id: '05_Dental'
+        title: 'Стоматология'
+      - id: '06_Archive_DICOM_MRI_CT'
+        title: 'Тяжёлые сырые архивы МРТ/КТ'
+
+  - id: '05_FAMILY_AND_LEGACY'
+    title: 'Семья, наследство, документы по утрате близкого'
+    children:
+      - id: '01_Deceased_Family_Member'
+        title: 'Структурированная ветка по умершему члену семьи'
+        children:
+          - id: '00_Identity'
+            title: 'Паспорта, ИНН, TPS, Pension, covid, photoNsign'
+          - id: '01_Estate_and_Death'
+            title: 'Завещание, Inheritance_start, свидетельства'
+          - id: '02_Pension_PFU_Appeals'
+            title: 'Обращения в ПФУ, допомога на поховання'
+          - id: '03_Court_Case'
+            title: 'Судебное дело с ПФУ'
+          - id: '04_Taxes_UA'
+            title: 'Налоговая по земле/недвижимости'
+          - id: '05_Bulgaria_Admin'
+            title: 'Болгарские справки и переводы'
+      - id: '02_Family_Member_Laptop_Import'
+        title: 'Будущий импорт с ноутбука родственника'
+      - id: '03_Emergency_Guide'
+        title: 'Памятка для близких'
+
+  - id: '06_WORK_AND_EDUCATION'
+    title: 'Карьера, образование, сертификаты'
+    children:
+      - id: '01_Education'
+        title: 'Школа, дипломы, аттестаты, ВУЗ'
+      - id: '02_Employer_and_Career'
+        title: 'Трудовая, контракты, командировки, CV'
+      - id: '03_Certificates'
+        title: 'Databricks, AWS SkillBuilder, курсы'
+
+  - id: '07_TRAVEL_AND_RELOCATION'
+    title: 'Поездки, визы, переезд'
+    children:
+      - id: '01_Visas_and_Border'
+        title: 'Визы, выезды, TPS'
+      - id: '02_Trip_Lists_and_Bookings'
+        title: 'Списки вещей, билеты, брони'
+
+  - id: '08_HISTORICAL_LABS_AND_ARCHIVE'
+    title: 'Исторические данные старше 10 лет'
+    children:
+      - id: '01_Grad_School_and_Student'
+        title: 'Аспирантура, студенческие проекты, схемы'
+      - id: '02_Employer_Early_Projects'
+        title: 'Старые наработки, фото схем/диаграмм'
+      - id: '03_Hobby_and_Misc'
+        title: 'chgk, books, архив Garmin'
+
+  - id: '99_QUARANTINE_AND_REVIEW'
+    title: 'Спорные файлы и "слепые" имена, требующие проверки'

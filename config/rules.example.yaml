@@ -1,0 +1,265 @@
+# Deterministic classification rules for `vault plan`, loaded by
+# `common.load_rules`.
+#
+# Copy this file to `rules.yaml` (next to it) and replace the illustrative
+# categories below with your own. `rules.yaml` is machine-specific and is
+# listed in .gitignore - it is never committed, because it will end up
+# containing real names, account numbers, and other personal specifics once
+# you customize it.
+#
+# `categories` is ordered and the first matching entry wins, so more
+# specific rules must be listed before the broader fallback they would
+# otherwise shadow. `patterns` are plain regexes matched case-insensitively
+# against the full source path via `common.match_any_pattern` (logical OR
+# across the list); a rule that needs two terms together (e.g. "propertya AND
+# renovation") encodes that as a single lookahead pattern instead, since
+# `match_any_pattern` itself only OR's entries.
+#
+# One deliberate reorder vs. a naive topic grouping: `taxes_ua` (generic
+# business/tax terms) is placed after every `deceased_family_member_*`
+# category, so that family member's own tax documents (e.g. a regional tax
+# office abbreviation that also appears in the generic pattern) keep
+# matching their own branch instead of falling into the shared Finance tree.
+#
+# Short/common tokens (НАП, ФОП, bc, auto, BankA, ...) are wrapped in
+# `(?<![^\W\d_])...(?![^\W\d_])` rather than `\b`: filenames here use `_` as
+# a word separator (e.g. "ФОП_декларація_2023.pdf"), and `\b` does not treat
+# `_` as a boundary (it is a `\w` character), so plain `\b` both misses
+# underscore-separated real tokens and still lets short tokens match inside
+# unrelated longer words. `[^\W\d_]` is "a letter, in any script" - it
+# excludes digits and `_` from `\w` - so this guard blocks real collisions
+# (e.g. "НАП" inside "направление", a medical-referral filename) while still
+# matching "НАП_declaration_2023" or "BankA2023statement".
+categories:
+  - id: passports_ua
+    patterns:
+      - 'InPass'
+      - 'NewInPass'
+      - '2ndPass'
+      - '3rdPass'
+      - '4thPass'
+      - '5thPass'
+      - 'AusPass'
+    target_rel_path: '01_IDENTITY_AND_PERSONAL/01_Passports_UA'
+    media_class: document
+
+  - id: bulgaria_eu_identity
+    patterns:
+      - 'Blue\s*Card'
+      - 'Лична\s*карта'
+      - '(?<![^\W\d_])ЕГН(?![^\W\d_])'
+      - '(?<![^\W\d_])ЛНЧ(?![^\W\d_])'
+    target_rel_path: '01_IDENTITY_AND_PERSONAL/02_Bulgaria_EU'
+    media_class: document
+
+  - id: civil_registry
+    patterns:
+      - '(?<![^\W\d_])birth'
+      - '(?<![^\W\d_])army(?![^\W\d_])'
+      - 'Criminal'
+    target_rel_path: '01_IDENTITY_AND_PERSONAL/03_Civil_Registry'
+    media_class: document
+
+  - id: tax_ids_and_keys
+    patterns:
+      - '(?<![^\W\d_])ИНН(?![^\W\d_])'
+      - '(?<![^\W\d_])ЭЦП(?![^\W\d_])'
+      - '(?<![^\W\d_])КЭП(?![^\W\d_])'
+    target_rel_path: '01_IDENTITY_AND_PERSONAL/04_Tax_IDs_and_Keys'
+    media_class: document
+    security_flag: never_sync_to_onedrive
+
+  - id: bank_statements
+    patterns:
+      - '(?<![^\W\d_])BankA(?![^\W\d_])'
+      - '(?<![^\W\d_])BankB(?![^\W\d_])'
+    target_rel_path: '02_FINANCE_AND_TAX/01_Bank_Statements'
+    media_class: document
+
+  - id: salary_and_income
+    patterns:
+      - '(?=.*(?<![^\W\d_])bank(?![^\W\d_]))(?=.*(?:salary|income|зарплат|доход|invoice|ведомост))'
+    target_rel_path: '02_FINANCE_AND_TAX/02_Salary_and_Income'
+    media_class: document
+
+  - id: taxes_bg
+    patterns:
+      - '(?<![^\W\d_])НАП(?![^\W\d_])'
+    target_rel_path: '02_FINANCE_AND_TAX/04_Taxes_BG'
+    media_class: document
+
+  - id: insurance
+    patterns:
+      - 'InsurerA'
+      - 'GreenCard'
+    target_rel_path: '02_FINANCE_AND_TAX/05_Insurance'
+    media_class: document
+
+  - id: receipts_and_invoices
+    patterns:
+      - 'Amazon'
+    target_rel_path: '02_FINANCE_AND_TAX/06_Receipts_and_Invoices'
+    media_class: document
+
+  - id: propertya_renovation
+    patterns:
+      - '(?=.*propertya)(?=.*ремонт)'
+      - '(?=.*propertya)(?=.*studio)'
+      - '(?=.*propertya)(?=.*схем)'
+    target_rel_path: '03_PROPERTY_AND_AUTO/01_PropertyA/02_Renovation_and_Plan'
+    media_class: diagram_or_repair_photo
+
+  - id: propertya_utilities
+    patterns:
+      - '(?=.*propertya)(?=.*коммуналк)'
+      - '(?=.*propertya)(?=.*ХТС)'
+      - '(?=.*propertya)(?=.*Укртелеком)'
+    target_rel_path: '03_PROPERTY_AND_AUTO/01_PropertyA/03_Utilities_and_Gov'
+    media_class: document
+
+  - id: propertya_ownership
+    patterns:
+      - 'propertya'
+    target_rel_path: '03_PROPERTY_AND_AUTO/01_PropertyA/01_Ownership_and_Docs'
+    media_class: document
+
+  - id: propertyb
+    patterns:
+      - 'propertyb'
+    target_rel_path: '03_PROPERTY_AND_AUTO/02_PropertyB'
+    media_class: document
+
+  - id: other_property
+    patterns:
+      - 'собств'
+    target_rel_path: '03_PROPERTY_AND_AUTO/03_Other_Property'
+    media_class: document
+
+  - id: auto
+    patterns:
+      - '(?<![^\W\d_])auto(?![^\W\d_])'
+      - '(?<![^\W\d_])bc(?![^\W\d_])'
+    target_rel_path: '03_PROPERTY_AND_AUTO/04_Auto'
+    media_class: document
+
+  - id: deceased_family_member_estate_and_death
+    patterns:
+      - '(?=.*DeceasedFamilyMember)(?=.*(?<![^\W\d_])death(?![^\W\d_]))'
+      - '(?=.*DeceasedFamilyMember)(?=.*(?<![^\W\d_])will(?![^\W\d_]))'
+      - '(?=.*DeceasedFamilyMember)(?=.*Inheritance_start)'
+      - '(?=.*DeceasedFamilyMember)(?=.*marriageCert)'
+      - '(?=.*DeceasedFamilyMember)(?=.*deathCert_Spouse)'
+    target_rel_path: '05_FAMILY_AND_LEGACY/01_Deceased_Family_Member/01_Estate_and_Death'
+    media_class: document
+
+  - id: deceased_family_member_pension_pfu
+    patterns:
+      - 'ЗверненняПФУ'
+    target_rel_path: '05_FAMILY_AND_LEGACY/01_Deceased_Family_Member/02_Pension_PFU_Appeals'
+    media_class: document
+
+  - id: deceased_family_member_court
+    patterns:
+      - 'COURT_CASE_NUMBER_PLACEHOLDER'
+    target_rel_path: '05_FAMILY_AND_LEGACY/01_Deceased_Family_Member/03_Court_Case'
+    media_class: document
+
+  - id: deceased_family_member_taxes_ua
+    patterns:
+      - 'ГУГНСХО'
+    target_rel_path: '05_FAMILY_AND_LEGACY/01_Deceased_Family_Member/04_Taxes_UA'
+    media_class: document
+
+  - id: deceased_family_member_identity_fallback
+    patterns:
+      - 'DeceasedFamilyMember'
+    target_rel_path: '05_FAMILY_AND_LEGACY/01_Deceased_Family_Member/00_Identity'
+    media_class: document
+
+  # Generic UA business/tax terms. Must stay after the
+  # deceased_family_member_* block above - see the module-level note on
+  # ordering.
+  - id: taxes_ua
+    patterns:
+      - '(?<![^\W\d_])ФОП(?![^\W\d_])'
+      - '(?<![^\W\d_])СПД(?![^\W\d_])'
+      - 'ГУГНС'
+    target_rel_path: '02_FINANCE_AND_TAX/03_Taxes_UA'
+    media_class: document
+
+  - id: education
+    patterns:
+      - '(?<![^\W\d_])school(?![^\W\d_])'
+      - 'diplom'
+    target_rel_path: '06_WORK_AND_EDUCATION/01_Education'
+    media_class: document
+
+  - id: employer_career
+    patterns:
+      - 'employerTemplates'
+    target_rel_path: '06_WORK_AND_EDUCATION/02_Employer_and_Career'
+    media_class: document
+
+  - id: certificates
+    patterns:
+      - 'Databricks'
+    target_rel_path: '06_WORK_AND_EDUCATION/03_Certificates'
+    media_class: document
+
+  - id: visas_and_border
+    patterns:
+      - 'Visum'
+      - '(?<![^\W\d_])TPS(?![^\W\d_])'
+    target_rel_path: '07_TRAVEL_AND_RELOCATION/01_Visas_and_Border'
+    media_class: document
+
+  - id: labs_phd_student
+    patterns:
+      - '(?=.*LABS)(?=.*aspirant)'
+      - '(?=.*LABS)(?=.*student)'
+      - '(?=.*LABS)(?=.*аспирант)'
+      - '(?=.*LABS)(?=.*студент)'
+    target_rel_path: '08_HISTORICAL_LABS_AND_ARCHIVE/01_Grad_School_and_Student'
+    media_class: diagram_or_repair_photo
+
+  - id: labs_early_projects
+    patterns:
+      - 'LABS'
+    target_rel_path: '08_HISTORICAL_LABS_AND_ARCHIVE/02_Employer_Early_Projects'
+    media_class: diagram_or_repair_photo
+
+  - id: hobby_and_misc
+    patterns:
+      - 'chgk'
+    target_rel_path: '08_HISTORICAL_LABS_AND_ARCHIVE/03_Hobby_and_Misc'
+    media_class: document
+
+# Matched against the source path or file name. Kept identical to
+# never_sync_to_onedrive below: anything secret enough to withhold from an
+# LLM call is secret enough to withhold from OneDrive too.
+#
+# Unlike the categories above, these patterns are deliberately left
+# unguarded (no word-boundary lookaround): over-matching here just excludes
+# an extra file from needs_llm.json/OneDrive (safe), while under-matching a
+# real secret would not be, so this list is intentionally the more
+# aggressive, broader match - e.g. plain 'ключ' also catches a word like
+# "ключица" (collarbone), which is an acceptable false positive.
+never_send_to_llm:
+  - '01_IDENTITY_AND_PERSONAL/04_Tax_IDs_and_Keys'
+  - 'password'
+  - 'пароль'
+  - 'ключ'
+  - 'ЭЦП'
+  - 'КЭП'
+  - '\.p12$'
+  - '\.pfx$'
+
+never_sync_to_onedrive:
+  - '01_IDENTITY_AND_PERSONAL/04_Tax_IDs_and_Keys'
+  - 'password'
+  - 'пароль'
+  - 'ключ'
+  - 'ЭЦП'
+  - 'КЭП'
+  - '\.p12$'
+  - '\.pfx$'
