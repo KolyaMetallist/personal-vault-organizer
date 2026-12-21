@@ -19,6 +19,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from scripts.core import bundle
 from scripts.core import common
@@ -306,6 +307,341 @@ class SecretFilterTests(unittest.TestCase):
                 conn.close()
 
         self.assertFalse(_json_contains_id(needs_llm_data, secret_id))
+
+
+class DialClassifierTests(unittest.TestCase):
+    """Tests for the optional DIAL batch-classification step inside `build_plan`."""
+
+    def test_build_plan_sends_only_non_secret_candidates_to_dial_and_merges_suggestions(self) -> None:
+        rules = {
+            "categories": [],
+            "never_send_to_llm": [r"SECRET_MARKER_NEVER_SEND"],
+            "never_sync_to_onedrive": [],
+        }
+        media_filter = _empty_media_filter()
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            vault_root = tmp_root / "MyVault"
+            vault_root.mkdir()
+            config = {
+                "vault_root": str(vault_root),
+                "db_path": "_META/vault.db",
+                "sources": [],
+                "gdrive_legacy": {"rclone_remote": "gdrive_legacy", "include_shared": False},
+                "sync_targets": {},
+                "dial_api": {
+                    "enabled": True,
+                    "base_url": "https://dummy-dial-proxy.example.test",
+                    "model": "dummy-model",
+                    "keychain_service": "DUMMY_DIAL_API_KEY",
+                },
+            }
+
+            conn = db.connect(tmp_root / "test_vault.db")
+            try:
+                normal_record = db.FileRecord(
+                    source_id="work_mac",
+                    source_path="/Users/example/Documents/unsorted_memo.pdf",
+                    file_name="unsorted_memo.pdf",
+                    ext="pdf",
+                    size_bytes=111,
+                    sha256="d" * 64,
+                    md5="e" * 32,
+                )
+                normal_id = db.upsert_file_record(conn, normal_record)
+
+                secret_record = db.FileRecord(
+                    source_id="work_mac",
+                    source_path="/Users/example/bank/SECRET_MARKER_NEVER_SEND_key.p12",
+                    file_name="SECRET_MARKER_NEVER_SEND_key.p12",
+                    ext="p12",
+                    size_bytes=321,
+                    sha256="b" * 64,
+                    md5="c" * 32,
+                )
+                secret_id = db.upsert_file_record(conn, secret_record)
+
+                canned_suggestion = {
+                    "id": normal_id,
+                    "suggested_target_rel_path": "99_QUARANTINE_AND_REVIEW/Memos",
+                    "suggested_category": "memo",
+                    "confidence": 0.42,
+                    "rationale": "Looks like a personal memo.",
+                }
+                with patch("scripts.core.plan.dial_api.classify_needs_llm_batch") as mock_classify:
+                    mock_classify.return_value = [canned_suggestion]
+                    result = plan.build_plan(conn, config, rules, media_filter)
+
+                with Path(result.needs_llm_json).open("r", encoding="utf-8") as fh:
+                    needs_llm_data = json.load(fh)
+            finally:
+                conn.close()
+
+        mock_classify.assert_called_once()
+        call_items = mock_classify.call_args[0][0]
+        self.assertTrue(_json_contains_id(call_items, normal_id))
+        self.assertFalse(_json_contains_id(call_items, secret_id))
+
+        self.assertFalse(_json_contains_id(needs_llm_data, secret_id))
+        matching = [item for item in needs_llm_data if item.get("id") == normal_id]
+        self.assertEqual(len(matching), 1)
+        merged = matching[0]
+        self.assertEqual(merged["suggested_target_rel_path"], canned_suggestion["suggested_target_rel_path"])
+        self.assertEqual(merged["suggested_category"], canned_suggestion["suggested_category"])
+        self.assertEqual(merged["confidence"], canned_suggestion["confidence"])
+        self.assertEqual(merged["rationale"], canned_suggestion["rationale"])
+
+    def test_build_plan_continues_when_dial_api_raises(self) -> None:
+        rules = {
+            "categories": [],
+            "never_send_to_llm": [],
+            "never_sync_to_onedrive": [],
+        }
+        media_filter = _empty_media_filter()
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            vault_root = tmp_root / "MyVault"
+            vault_root.mkdir()
+            config = {
+                "vault_root": str(vault_root),
+                "db_path": "_META/vault.db",
+                "sources": [],
+                "gdrive_legacy": {"rclone_remote": "gdrive_legacy", "include_shared": False},
+                "sync_targets": {},
+                "dial_api": {
+                    "enabled": True,
+                    "base_url": "https://dummy-dial-proxy.example.test",
+                    "model": "dummy-model",
+                    "keychain_service": "DUMMY_DIAL_API_KEY",
+                },
+            }
+
+            conn = db.connect(tmp_root / "test_vault.db")
+            try:
+                normal_record = db.FileRecord(
+                    source_id="work_mac",
+                    source_path="/Users/example/Documents/unsorted_memo.pdf",
+                    file_name="unsorted_memo.pdf",
+                    ext="pdf",
+                    size_bytes=111,
+                    sha256="d" * 64,
+                    md5="e" * 32,
+                )
+                normal_id = db.upsert_file_record(conn, normal_record)
+
+                with patch("scripts.core.plan.dial_api.classify_needs_llm_batch") as mock_classify:
+                    mock_classify.side_effect = plan.dial_api.DialApiError("simulated failure")
+                    result = plan.build_plan(conn, config, rules, media_filter)
+
+                with Path(result.needs_llm_json).open("r", encoding="utf-8") as fh:
+                    needs_llm_data = json.load(fh)
+            finally:
+                conn.close()
+
+        mock_classify.assert_called_once()
+        self.assertEqual(result.dial_classified, 0)
+        matching = [item for item in needs_llm_data if item.get("id") == normal_id]
+        self.assertEqual(len(matching), 1)
+        self.assertNotIn("suggested_target_rel_path", matching[0])
+
+    def test_build_plan_skips_dial_when_disabled(self) -> None:
+        rules = {
+            "categories": [],
+            "never_send_to_llm": [],
+            "never_sync_to_onedrive": [],
+        }
+        media_filter = _empty_media_filter()
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            vault_root = tmp_root / "MyVault"
+            vault_root.mkdir()
+            config = {
+                "vault_root": str(vault_root),
+                "db_path": "_META/vault.db",
+                "sources": [],
+                "gdrive_legacy": {"rclone_remote": "gdrive_legacy", "include_shared": False},
+                "sync_targets": {},
+                "dial_api": {"enabled": False, "base_url": "", "model": "", "keychain_service": "DIAL_API_KEY"},
+            }
+
+            conn = db.connect(tmp_root / "test_vault.db")
+            try:
+                normal_record = db.FileRecord(
+                    source_id="work_mac",
+                    source_path="/Users/example/Documents/unsorted_memo.pdf",
+                    file_name="unsorted_memo.pdf",
+                    ext="pdf",
+                    size_bytes=111,
+                    sha256="d" * 64,
+                    md5="e" * 32,
+                )
+                db.upsert_file_record(conn, normal_record)
+
+                with patch("scripts.core.plan.dial_api.classify_needs_llm_batch") as mock_classify:
+                    result = plan.build_plan(conn, config, rules, media_filter)
+            finally:
+                conn.close()
+
+        mock_classify.assert_not_called()
+        self.assertEqual(result.dial_classified, 0)
+
+    def test_build_plan_continues_when_dial_api_section_is_none(self) -> None:
+        """A bare `dial_api:` key (PyYAML parses a blank value as None) must not crash."""
+        rules = {
+            "categories": [],
+            "never_send_to_llm": [],
+            "never_sync_to_onedrive": [],
+        }
+        media_filter = _empty_media_filter()
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            vault_root = tmp_root / "MyVault"
+            vault_root.mkdir()
+            config = {
+                "vault_root": str(vault_root),
+                "db_path": "_META/vault.db",
+                "sources": [],
+                "gdrive_legacy": {"rclone_remote": "gdrive_legacy", "include_shared": False},
+                "sync_targets": {},
+                "dial_api": None,
+            }
+
+            conn = db.connect(tmp_root / "test_vault.db")
+            try:
+                normal_record = db.FileRecord(
+                    source_id="work_mac",
+                    source_path="/Users/example/Documents/unsorted_memo.pdf",
+                    file_name="unsorted_memo.pdf",
+                    ext="pdf",
+                    size_bytes=111,
+                    sha256="d" * 64,
+                    md5="e" * 32,
+                )
+                db.upsert_file_record(conn, normal_record)
+
+                with patch("scripts.core.plan.dial_api.classify_needs_llm_batch") as mock_classify:
+                    result = plan.build_plan(conn, config, rules, media_filter)
+            finally:
+                conn.close()
+
+        mock_classify.assert_not_called()
+        self.assertEqual(result.dial_classified, 0)
+        self.assertTrue(Path(result.migration_plan_csv).exists())
+        self.assertTrue(Path(result.needs_llm_json).exists())
+        self.assertTrue(Path(result.taxonomy_diff_yaml).exists())
+
+    def test_build_plan_continues_when_dial_api_base_url_is_missing(self) -> None:
+        """`dial_api.enabled=True` with no `base_url` must raise `DialApiError`, not crash."""
+        rules = {
+            "categories": [],
+            "never_send_to_llm": [],
+            "never_sync_to_onedrive": [],
+        }
+        media_filter = _empty_media_filter()
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            vault_root = tmp_root / "MyVault"
+            vault_root.mkdir()
+            config = {
+                "vault_root": str(vault_root),
+                "db_path": "_META/vault.db",
+                "sources": [],
+                "gdrive_legacy": {"rclone_remote": "gdrive_legacy", "include_shared": False},
+                "sync_targets": {},
+                "dial_api": {
+                    "enabled": True,
+                    "base_url": None,
+                    "model": "dummy-model",
+                    "keychain_service": "DUMMY_DIAL_API_KEY",
+                },
+            }
+
+            conn = db.connect(tmp_root / "test_vault.db")
+            try:
+                normal_record = db.FileRecord(
+                    source_id="work_mac",
+                    source_path="/Users/example/Documents/unsorted_memo.pdf",
+                    file_name="unsorted_memo.pdf",
+                    ext="pdf",
+                    size_bytes=111,
+                    sha256="d" * 64,
+                    md5="e" * 32,
+                )
+                db.upsert_file_record(conn, normal_record)
+
+                # Deliberately not mocking `classify_needs_llm_batch` itself: this exercises
+                # the real function so it is the `base_url` validation inside `dial_api.py`
+                # that turns the malformed config into a `DialApiError` for `build_plan` to catch.
+                with patch("scripts.core.dial_api.common.read_keychain_secret", return_value="fake-api-key"):
+                    result = plan.build_plan(conn, config, rules, media_filter)
+            finally:
+                conn.close()
+
+        self.assertEqual(result.dial_classified, 0)
+        self.assertTrue(Path(result.migration_plan_csv).exists())
+        self.assertTrue(Path(result.needs_llm_json).exists())
+        self.assertTrue(Path(result.taxonomy_diff_yaml).exists())
+
+    def test_build_plan_falls_back_to_default_keychain_service_when_blank(self) -> None:
+        """A bare `keychain_service:` key (parsed as None) must fall back to the default, not crash."""
+        rules = {
+            "categories": [],
+            "never_send_to_llm": [],
+            "never_sync_to_onedrive": [],
+        }
+        media_filter = _empty_media_filter()
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            vault_root = tmp_root / "MyVault"
+            vault_root.mkdir()
+            config = {
+                "vault_root": str(vault_root),
+                "db_path": "_META/vault.db",
+                "sources": [],
+                "gdrive_legacy": {"rclone_remote": "gdrive_legacy", "include_shared": False},
+                "sync_targets": {},
+                "dial_api": {
+                    "enabled": True,
+                    "base_url": "https://dial.example.com",
+                    "model": "dummy-model",
+                    "keychain_service": None,
+                },
+            }
+
+            conn = db.connect(tmp_root / "test_vault.db")
+            try:
+                normal_record = db.FileRecord(
+                    source_id="work_mac",
+                    source_path="/Users/example/Documents/unsorted_memo.pdf",
+                    file_name="unsorted_memo.pdf",
+                    ext="pdf",
+                    size_bytes=111,
+                    sha256="f" * 64,
+                    md5="0" * 32,
+                )
+                db.upsert_file_record(conn, normal_record)
+
+                # Deliberately not mocking `classify_needs_llm_batch` itself: this exercises
+                # the real function so it is dial_api.py's own fallback that must turn the
+                # blank `keychain_service` value into the default service name before it
+                # ever reaches `read_keychain_secret`, instead of passing None through (which
+                # would otherwise crash inside `subprocess.run`, not raise `DialApiError`).
+                with patch("scripts.core.dial_api.common.read_keychain_secret", return_value=None) as mock_read:
+                    result = plan.build_plan(conn, config, rules, media_filter)
+            finally:
+                conn.close()
+
+        mock_read.assert_called_once_with(plan.dial_api._DEFAULT_KEYCHAIN_SERVICE)
+        self.assertEqual(result.dial_classified, 0)
+        self.assertTrue(Path(result.migration_plan_csv).exists())
+        self.assertTrue(Path(result.needs_llm_json).exists())
+        self.assertTrue(Path(result.taxonomy_diff_yaml).exists())
 
 
 class DatePreservationTests(unittest.TestCase):

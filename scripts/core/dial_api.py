@@ -37,9 +37,15 @@ def is_enabled(config: dict) -> bool:
         config: Parsed `config.local.yaml` mapping.
 
     Returns:
-        True if `dial_api.enabled` is set.
+        True if `dial_api.enabled` is set. False for a missing `dial_api`
+        section, or one that is `None` or not a mapping (for example a bare
+        `dial_api:` key left with no body in `config.local.yaml`), rather than
+        raising.
     """
-    return config.get("dial_api", {}).get("enabled", False)
+    dial_config = config.get("dial_api")
+    if not isinstance(dial_config, dict):
+        return False
+    return bool(dial_config.get("enabled", False))
 
 
 def _build_prompt(items: list[dict], max_chars: int) -> str:
@@ -90,20 +96,27 @@ def classify_needs_llm_batch(items: list[dict], config: dict, max_chars: int = 1
         `rationale`. A malformed individual item is silently skipped.
 
     Raises:
-        DialApiError: If the Keychain has no API key, the request fails at
-            the network or HTTP-status level, or the top-level response body
-            is not parsable JSON.
+        DialApiError: If the Keychain has no API key, `dial_api.base_url` or
+            `dial_api.model` is missing or empty in `config`, the request
+            fails at the network or HTTP-status level, or the top-level
+            response body is not parsable JSON.
     """
     if not items:
         return []
 
-    dial_config = config.get("dial_api", {})
-    api_key = common.read_keychain_secret(dial_config.get("keychain_service", _DEFAULT_KEYCHAIN_SERVICE))
+    dial_config = config.get("dial_api")
+    if not isinstance(dial_config, dict):
+        dial_config = {}
+    keychain_service = dial_config.get("keychain_service") or _DEFAULT_KEYCHAIN_SERVICE
+    api_key = common.read_keychain_secret(keychain_service)
     if not api_key:
         raise DialApiError("No DIAL API key was found in the macOS Keychain.")
 
-    base_url = dial_config["base_url"].rstrip("/")
-    model = dial_config["model"]
+    base_url = dial_config.get("base_url")
+    model = dial_config.get("model")
+    if not base_url or not model:
+        raise DialApiError("DIAL API config is missing a non-empty 'base_url' or 'model' value.")
+    base_url = base_url.rstrip("/")
     url = f"{base_url}/openai/deployments/{model}/chat/completions?api-version={_API_VERSION}"
     request_body = json.dumps(
         {"model": model, "messages": [{"role": "user", "content": _build_prompt(items, max_chars)}]}

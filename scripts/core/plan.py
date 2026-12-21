@@ -11,11 +11,12 @@ from __future__ import annotations
 import csv
 import json
 import sqlite3
+import sys
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from scripts.core import common, db
+from scripts.core import common, db, dial_api
 
 _FALLBACK_TARGET_REL_PATH = "99_QUARANTINE_AND_REVIEW"
 _EXAMPLE_PATHS_PER_CLUSTER = 5
@@ -134,6 +135,9 @@ class PlanResult:
         bundles: Distinct non-null `bundle_id` groups.
         needs_llm: Rows with `classification_source == "needs_llm"`.
         excluded_media: Rows with `classification_source == "excluded_media"`.
+        dial_classified: Count of `needs_llm` rows for which the DIAL batch classifier
+            returned a suggestion; zero when disabled, when there were no candidates,
+            or when the call failed.
         migration_plan_csv: Path to `reports/migration_plan.csv`.
         needs_llm_json: Path to `reports/needs_llm.json`.
         taxonomy_diff_yaml: Path to `reports/taxonomy_diff.yaml`.
@@ -145,6 +149,7 @@ class PlanResult:
     bundles: int
     needs_llm: int
     excluded_media: int
+    dial_classified: int
     migration_plan_csv: Path
     needs_llm_json: Path
     taxonomy_diff_yaml: Path
@@ -207,18 +212,58 @@ def _write_migration_plan_csv(records: list[db.FileRecord], path: Path) -> None:
             )
 
 
-def _write_needs_llm_json(records: list[db.FileRecord], path: Path) -> None:
-    """Write the `needs_llm` tail, permanently excluding `never_send_to_llm` files.
+def _needs_llm_candidates(records: list[db.FileRecord]) -> list[db.FileRecord]:
+    """Select the `needs_llm` rows eligible for `reports/needs_llm.json` and the DIAL call.
+
+    This is the single shared filter: it is used both to build `reports/needs_llm.json`
+    below and, in `build_plan`, to build the body of the optional DIAL batch-classification
+    request, so a `never_send_to_llm` file can never reach either one.
 
     Args:
         records: All current file records.
-        path: Destination JSON path.
+
+    Returns:
+        Records with `classification_source` equal to `needs_llm` and `security_flag`
+        not equal to `never_send_to_llm`.
     """
-    items = [
-        {"id": record.id, "source_path": record.source_path, "file_name": record.file_name}
+    return [
+        record
         for record in records
         if record.classification_source == "needs_llm" and record.security_flag != "never_send_to_llm"
     ]
+
+
+def _write_needs_llm_json(
+    candidates: list[db.FileRecord], path: Path, suggestions: dict[int, dict] | None = None
+) -> None:
+    """Write the `needs_llm` tail, merging in any DIAL batch-classifier suggestions.
+
+    Args:
+        candidates: Records already filtered by `_needs_llm_candidates`; not
+            re-filtered here.
+        path: Destination JSON path.
+        suggestions: Mapping of record `id` to a DIAL suggestion dict with
+            `suggested_target_rel_path`, `suggested_category`, `confidence`, and
+            `rationale`. Defaults to empty when None.
+    """
+    if suggestions is None:
+        suggestions = {}
+
+    items = []
+    for record in candidates:
+        item = {"id": record.id, "source_path": record.source_path, "file_name": record.file_name}
+        if record.id in suggestions:
+            suggestion = suggestions[record.id]
+            item.update(
+                {
+                    "suggested_target_rel_path": suggestion["suggested_target_rel_path"],
+                    "suggested_category": suggestion["suggested_category"],
+                    "confidence": suggestion["confidence"],
+                    "rationale": suggestion["rationale"],
+                }
+            )
+        items.append(item)
+
     common.ensure_parent_dir(path)
     with path.open("w", encoding="utf-8") as fh:
         json.dump(items, fh, indent=2)
@@ -266,7 +311,7 @@ def _write_taxonomy_diff(records: list[db.FileRecord], path: Path) -> None:
     common.dump_yaml({"proposals": proposals}, path)
 
 
-def build_plan(conn: sqlite3.Connection, _config: dict, rules: dict, media_filter: dict) -> PlanResult:
+def build_plan(conn: sqlite3.Connection, config: dict, rules: dict, media_filter: dict) -> PlanResult:
     """Classify every scanned file and write the migration-plan reports.
 
     Safe to call repeatedly: re-running it on an unchanged database recomputes
@@ -275,9 +320,8 @@ def build_plan(conn: sqlite3.Connection, _config: dict, rules: dict, media_filte
 
     Args:
         conn: Open database connection.
-        _config: Parsed `config.local.yaml` mapping. Accepted for interface
-            parity with the `vault plan` CLI call site (called positionally);
-            no step below currently needs a value from it.
+        config: Parsed `config.local.yaml` mapping. Read for the optional DIAL
+            batch-classification step below.
         rules: Parsed `config/rules.yaml` document.
         media_filter: Parsed `config/media_filter.yaml` document.
 
@@ -307,6 +351,20 @@ def build_plan(conn: sqlite3.Connection, _config: dict, rules: dict, media_filte
     final_records = list(db.iter_all(conn))
     bundle_count = _enforce_bundle_consistency(conn, final_records)
 
+    needs_llm_candidates = _needs_llm_candidates(final_records)
+    dial_suggestions: dict[int, dict] = {}
+    if needs_llm_candidates:
+        try:
+            if dial_api.is_enabled(config):
+                items = [
+                    {"id": record.id, "source_path": record.source_path, "file_name": record.file_name}
+                    for record in needs_llm_candidates
+                ]
+                suggestions = dial_api.classify_needs_llm_batch(items, config)
+                dial_suggestions = {suggestion["id"]: suggestion for suggestion in suggestions}
+        except (dial_api.DialApiError, KeyError) as exc:
+            print(f"plan: skipping DIAL batch classification: {exc}", file=sys.stderr)
+
     repo_root = common.get_repo_root()
     reports_dir = repo_root / "reports"
     migration_plan_csv = reports_dir / "migration_plan.csv"
@@ -315,7 +373,7 @@ def build_plan(conn: sqlite3.Connection, _config: dict, rules: dict, media_filte
     excluded_media_csv = reports_dir / "excluded_media_report.csv"
 
     _write_migration_plan_csv(final_records, migration_plan_csv)
-    _write_needs_llm_json(final_records, needs_llm_json)
+    _write_needs_llm_json(needs_llm_candidates, needs_llm_json, dial_suggestions)
     _write_excluded_media_csv(final_records, excluded_media_csv)
     _write_taxonomy_diff(final_records, taxonomy_diff_yaml)
 
@@ -325,6 +383,7 @@ def build_plan(conn: sqlite3.Connection, _config: dict, rules: dict, media_filte
         bundles=bundle_count,
         needs_llm=sum(1 for record in final_records if record.classification_source == "needs_llm"),
         excluded_media=sum(1 for record in final_records if record.classification_source == "excluded_media"),
+        dial_classified=len(dial_suggestions),
         migration_plan_csv=migration_plan_csv,
         needs_llm_json=needs_llm_json,
         taxonomy_diff_yaml=taxonomy_diff_yaml,

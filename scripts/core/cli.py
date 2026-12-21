@@ -159,7 +159,8 @@ def cmd_plan(_args: argparse.Namespace, config: dict, conn: sqlite3.Connection) 
     result = plan_mod.build_plan(conn, config, rules, media_filter)
     print(
         f"total={result.total_files} duplicates={result.duplicates} bundles={result.bundles} "
-        f"needs_llm={result.needs_llm} excluded_media={result.excluded_media}"
+        f"needs_llm={result.needs_llm} excluded_media={result.excluded_media} "
+        f"dial_classified={result.dial_classified}"
     )
     print(f"Report: {result.migration_plan_csv}")
     print(f"Report: {result.needs_llm_json}")
