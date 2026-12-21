@@ -34,7 +34,7 @@ personal-vault-organizer/
 │   └── vault                        # CLI entry point (./bin/vault <command>)
 ├── scripts/
 │   ├── core/                        # the 9 commands: common, db, cli, scan, bundle,
-│   │                                #  dedup, gdrive_audit, plan, llm_proxy, apply,
+│   │                                #  dedup, gdrive_audit, plan, dial_api, apply,
 │   │                                #  catalog, sync
 │   └── shortcuts/                   # 00_setup.command … 04_intake_new_files.command
 ├── config/
@@ -58,7 +58,7 @@ personal-vault-organizer/
 │                                    #  except this folder's own README.md)
 ├── AGENTS.md                        # canonical cross-harness rules (single source
 │                                    #  of truth for CLAUDE.md and copilot-instructions.md)
-├── CLAUDE.md                        # Claude Code adapter
+├── CLAUDE.md                        # Claude Code / CodeMie adapter
 ├── README.md
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
@@ -186,7 +186,7 @@ for AI coding harnesses:
 - **Secret handling.** Files matched by `never_send_to_llm` in `config/rules.yaml`
   never reach `reports/needs_llm.json` or any network call; files matched by
   `never_sync_to_onedrive` are excluded from the OneDrive sync target. The optional
-  LLM proxy API key is read only from the macOS Keychain and is never logged, printed,
+  DIAL API key is read only from the macOS Keychain and is never logged, printed,
   or hardcoded.
 
 ## 🧪 Testing
@@ -201,7 +201,7 @@ python -m unittest discover -s tests -v
 
 - [`AGENTS.md`](AGENTS.md) - the canonical, harness-agnostic rules, CLI reference, and
   agent roles.
-- [`CLAUDE.md`](CLAUDE.md) - Claude Code adapter.
+- [`CLAUDE.md`](CLAUDE.md) - Claude Code / CodeMie adapter.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) - dev setup, tests, and how to propose a
   taxonomy/rules change.
 - [`CHANGELOG.md`](CHANGELOG.md) - notable changes, in Keep a Changelog format.

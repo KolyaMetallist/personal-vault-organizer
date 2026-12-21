@@ -90,7 +90,7 @@ class FileRecord:
             vault root.
         target_file_name: Proposed destination file name.
         classification_source: Where the target came from, e.g. `rule`,
-            `needs_llm`, `llm_proxy`, `default_quarantine`.
+            `needs_llm`, `dial_api`, `default_quarantine`.
         confidence: Classifier confidence in [0.0, 1.0], or None.
         status: Lifecycle state, e.g. `scanned`, `duplicate`, `planned`,
             `applied`, `skipped`.

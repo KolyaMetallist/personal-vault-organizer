@@ -120,7 +120,7 @@ nodes:
     children:
       - id: '01_Education'
         title: 'Школа, дипломы, аттестаты, ВУЗ'
-      - id: '02_Employer_and_Career'
+      - id: '02_EPAM_and_Career'
         title: 'Трудовая, контракты, командировки, CV'
       - id: '03_Certificates'
         title: 'Databricks, AWS SkillBuilder, курсы'
@@ -138,7 +138,7 @@ nodes:
     children:
       - id: '01_Grad_School_and_Student'
         title: 'Аспирантура, студенческие проекты, схемы'
-      - id: '02_Employer_Early_Projects'
+      - id: '02_EPAM_Early_Projects'
         title: 'Старые наработки, фото схем/диаграмм'
       - id: '03_Hobby_and_Misc'
         title: 'chgk, books, архив Garmin'

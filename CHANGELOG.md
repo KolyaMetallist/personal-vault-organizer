@@ -53,16 +53,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every real personal/legal/financial specific found in config files, code comments,
   and docstrings (not just the three translated design docs) generalized the same
   way: a deceased family member's name and case number, both banks, both property
-  nicknames, the insurer, the employer, and the internal AI-platform name that would
-  have re-identified the employer
+  nicknames, and the insurer
 - A second, independent audit pass found further specifics the first redaction round
   missed, since generalized the same way and renamed consistently across code, config,
-  and docs: the optional batch-classifier module and its environment/Keychain-key
-  naming, since the original name was a real, employer-identifying AI-platform
-  product; the specific city tied to the two already-pseudonymized properties,
+  and docs: the specific city tied to the two already-pseudonymized properties,
   dropped from their folder IDs and from prose; the specific alma mater, generalized
   to a descriptive placeholder; and specific relocation-country and war-displacement
   status wording, generalized to neutral terms
+- EPAM, DIAL, and CodeMie restored as real names throughout (the `dial_api` config
+  key and module, Keychain service name, employer mentions, and harness references)
+  after confirming both are EPAM's own publicly documented products - EPAM's DIAL is
+  open source on GitHub and EPAM's CodeMie has public docs - so naming them exposes
+  nothing not already public, and the project owner is fine being identifiable as an
+  EPAM employee this way
 
 [Unreleased]: https://github.com/KolyaMetallist/personal-vault-organizer/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/KolyaMetallist/personal-vault-organizer/releases/tag/v0.1.0

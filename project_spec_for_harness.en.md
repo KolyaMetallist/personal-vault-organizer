@@ -2,7 +2,7 @@
 
 ## 1. Project Goal
 
-Build a portable, safe (`dry-run` by default), modular CLI tool in **Python 3.11+ / Bash** with a single entry point, **`./bin/vault`**, and parameterless wrappers, **`scripts/shortcuts/*.command`**, controlled by any of three harnesses (**Claude Code**, **Antigravity**, **GitHub Copilot**), that handles the following tasks:
+Build a portable, safe (`dry-run` by default), modular CLI tool in **Python 3.11+ / Bash** with a single entry point, **`./bin/vault`**, and parameterless wrappers, **`scripts/shortcuts/*.command`**, controlled by any of three harnesses (**CodeMie / Claude Code**, **Antigravity**, **GitHub Copilot**), that handles the following tasks:
 
 1. Inventory of scattered sources (`docs`, `bank`, `Documents`, `Downloads`, `property_a`, `med`, `utility_bills`, `LABS`, the external drive, Google Drive, the future `family_member_laptop`).
 2. Deduplication by **SHA-256** (locally) and **MD5** (cross-checked against the Google Drive API without downloading files), separating ordinary media from documents/diagrams/renovation photos.
@@ -22,7 +22,7 @@ personal-vault-organizer/
 ├── bin/
 │   └── vault                       # Single executable CLI (init | scan | gdrive-audit | plan | apply | docs | sync | intake | status)
 ├── AGENTS.md                       # Universal rules for all harnesses
-├── CLAUDE.md                       # Adapter for Claude Code
+├── CLAUDE.md                       # Adapter for Claude Code (CodeMie)
 ├── .claude/agents/                 # Thin references to agents/*.md (read-only permissions)
 ├── .github/
 │   ├── copilot-instructions.md     # Instructions for GitHub Copilot
@@ -42,7 +42,7 @@ personal-vault-organizer/
 │   ├── media_filter.yaml           # Heuristics for separating ordinary photos/videos from diagrams/docs
 │   └── config.local.example.yaml   # Example of machine-specific paths (config.local.yaml is in .gitignore!)
 ├── scripts/
-│   ├── core/                       # Python modules (scan, gdrive_audit, bundle, dedup, plan, llm_proxy, apply, catalog, sync)
+│   ├── core/                       # Python modules (scan, gdrive_audit, bundle, dedup, plan, dial_api, apply, catalog, sync)
 │   └── shortcuts/                  # Executable, parameterless .command files (double-click on macOS)
 │       ├── 00_setup.command
 │       ├── 01_scan_and_dry_run.command
@@ -100,6 +100,6 @@ Table `files`:
    * The reverse `sync` to Google Drive writes only to a separate root, `My Drive/PersonalVault_v1/`; the old snapshot is never overwritten.
 3. **Disk protection (`disk_space_guard`):** check free space before `apply` and `--download-unique`. When operating within a single APFS volume, use `cp -c -p` (an APFS clone).
 4. **Digital-signature protection (`File Bundling`):** if `is_signed_immutable = 1` (`.asice`, `.p7s` and the base file), the file name is **never changed** and the pair is **never split**.
-5. **Secret protection:** paths/patterns from `never_send_to_llm` never end up in `reports/needs_llm.json` or in any API call. The LLM proxy API key is read only from the macOS Keychain (`security find-generic-password -s <service-name> -w`, service name configured locally) and is never hardcoded.
-6. **Optional LLM proxy batch classifier:** sends only the file name, old path, and up to 1000 characters of text from the `needs_llm` tail to cheap models (`claude-haiku-5-5`, `gemini-3.5-flash-lite`, or `DeepSeek-V4.1-Flash-1017`).
+5. **Secret protection:** paths/patterns from `never_send_to_llm` never end up in `reports/needs_llm.json` or in any API call. The `DIAL_API_KEY` key is read only from the macOS Keychain (`security find-generic-password -s DIAL_API_KEY -w`) and is never hardcoded.
+6. **Optional DIAL batch classifier:** sends only the file name, old path, and up to 1000 characters of text from the `needs_llm` tail to cheap models (`claude-haiku-5-5`, `gemini-3.5-flash-lite`, or `DeepSeek-V4.1-Flash-1017`).
 7. **`.command` wrappers:** each one contains `set -euo pipefail`, `cd "$(dirname "$0")/../.."`, and runs the corresponding `./bin/vault ...` command with no arguments (for `apply`, an interactive `y/N` confirmation).

@@ -304,7 +304,7 @@ def read_keychain_secret(service_name: str) -> str | None:
 
     Args:
         service_name: The `-s` service name used when the secret was stored
-            (e.g. `LLM_PROXY_API_KEY`).
+            (e.g. `DIAL_API_KEY`).
 
     Returns:
         The secret value, or None if it is not present or Keychain access

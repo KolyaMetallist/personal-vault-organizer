@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Cross-harness rules for any AI agent or coding assistant working in this repository,
-regardless of which product is driving it (Claude Code, GitHub Copilot, Antigravity,
+regardless of which product is driving it (Claude Code/CodeMie, GitHub Copilot, Antigravity,
 or any other). Harness-specific adapters (`CLAUDE.md`,
 `.github/copilot-instructions.md`, `.claude/agents/*.md`, `.github/agents/*.agent.md`)
 all defer to this file for the rules themselves.
@@ -27,9 +27,9 @@ is deterministic Python (scan, hash, dedup, bundle, classify, copy), and the rem
   bundle (an `.asice` container, or a `.p7s` file plus its base file) travel as a
   whole: never renamed, never split across different target folders.
 - **Secrets stay out of view.** Never print, log, or embed a secret value (API keys,
-  Keychain output, auth headers). The optional LLM proxy API key is read only from
-  the macOS Keychain (`security find-generic-password -s <service-name> -w`, service
-  name configured locally) and is never hardcoded.
+  Keychain output, auth headers). The `DIAL_API_KEY` is read only from the macOS
+  Keychain (`security find-generic-password -s DIAL_API_KEY -w`) and is never
+  hardcoded.
 - **`never_send_to_llm` is absolute.** A file flagged `never_send_to_llm` must never
   reach `reports/needs_llm.json` or any network call.
 - **No real personal paths in this repository's own code.** Source code and tests use

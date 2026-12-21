@@ -282,7 +282,7 @@ class SecretFilterTests(unittest.TestCase):
                 "sources": [],
                 "gdrive_legacy": {"rclone_remote": "gdrive_legacy", "include_shared": False},
                 "sync_targets": {},
-                "llm_proxy": {"enabled": False, "base_url": "", "model": "", "keychain_service": "LLM_PROXY_API_KEY"},
+                "dial_api": {"enabled": False, "base_url": "", "model": "", "keychain_service": "DIAL_API_KEY"},
             }
 
             conn = db.connect(tmp_root / "test_vault.db")

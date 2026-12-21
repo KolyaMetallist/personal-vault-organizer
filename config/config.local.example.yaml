@@ -51,7 +51,7 @@ sync_targets:
     rclone_remote: "gdrive_legacy"
     target_root: "My Drive/PersonalVault_v1"
   onedrive:
-    rclone_remote: "onedrive_work"
+    rclone_remote: "onedrive_epam"
     target_root: "PersonalVault_v1"
   ext250:
     mount_path: "/Volumes/EXT250"
@@ -61,11 +61,11 @@ sync_targets:
     user: "changeme"
     remote_path: "/volume1/Backups/PersonalVault_v1"
 
-# Optional LLM proxy batch classifier for the `needs_llm` tail from `vault plan`.
+# Optional DIAL batch classifier for the `needs_llm` tail from `vault plan`.
 # The API key is never stored here - it is read from the macOS Keychain via
-# `security find-generic-password -s LLM_PROXY_API_KEY -w`.
-llm_proxy:
+# `security find-generic-password -s DIAL_API_KEY -w`.
+dial_api:
   enabled: false
-  base_url: "https://your-llm-proxy.example.com"
+  base_url: "https://your-dial-proxy.example.com"
   model: "claude-haiku-5-5"
-  keychain_service: "LLM_PROXY_API_KEY"
+  keychain_service: "DIAL_API_KEY"

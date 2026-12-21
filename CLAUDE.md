@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Project-level instructions for Claude Code in `personal-vault-organizer`.
+Project-level instructions for Claude Code (CodeMie) in `personal-vault-organizer`.
 This file is scoped to this repository and adds to - it does not replace - your own
 global Claude Code configuration.
 

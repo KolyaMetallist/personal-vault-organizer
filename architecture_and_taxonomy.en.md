@@ -6,12 +6,12 @@
 
 | Node / Hardware                                                          | Role in the system                        | Features and constraints                                                                                                                                                                                                                                   |
 | ------------------------------------------------------------------------ | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Work MacBook (employer-issued)**                                       | Primary processing and agent-running node | `Claude Code` ($120/mo on Sonnet), `GitHub Copilot` (1900 tokens/mo), an LLM proxy API ($40/mo, key read from the macOS Keychain). **Note:** `Macintosh HD` has ~74 GB free out of 494 GB — we use `disk_space_guard` and APFS clones (`cp -c -p`).        |
+| **Work MacBook (EPAM)**                                                  | Primary processing and agent-running node | `CodeMie (Claude Code)` ($120/mo on Sonnet), `GitHub Copilot` (1900 tokens/mo), `EPAM DIAL API` ($40/mo, key `DIAL_API_KEY` in Keychain). **Note:** `Macintosh HD` has ~74 GB free out of 494 GB — we use `disk_space_guard` and APFS clones (`cp -c -p`). |
 | **Personal MacBook**                                                     | Secondary node and archive mirror         | `Antigravity` (AI Plus, weekly limit). All routine operations run through the single `./bin/vault` CLI and parameterless `.command` files (no SSO/AI required).                                                                                            |
 | **External 250 GB drive**                                                | Cold local copy / migration buffer        | Currently NTFS — **reformat to APFS** (GUID Partition Map) after verifying/copying the unique `LABS` folder.                                                                                                                                               |
 | **Home NAS**                                                             | Secondary remote backup (3-2-1)           | A static public IP via the router, a forwarded port, SFTP. A NAS vendor's desktop sync client was also found on the Mac — before setting up a new sync, check exactly what it's already syncing, to avoid conflicts. **Risk:** power/internet outages.     |
 | **Google Drive (personal)**                                              | Primary cloud mirror and source           | High availability. Contains old snapshots plus unique Google Docs (e.g., travel packing lists).                                                                                                                                                            |
-| **Employer OneDrive**                                                    | Backup cloud mirror                       | Archive snapshot **strictly without** unencrypted digital-signature keys, passwords, and sensitive files from `bank` (`never_sync_to_onedrive`).                                                                                                           |
+| **EPAM OneDrive**                                                        | Backup cloud mirror                       | Archive snapshot **strictly without** unencrypted digital-signature keys, passwords, and sensitive files from `bank` (`never_sync_to_onedrive`).                                                                                                           |
 | **Future laptop of the deceased family member (`family_member_laptop`)** | Additional source (read-only)             | Connects later via `source_id: family_member_laptop`. Duplicates are filtered out by SHA-256; unique topics suggest a patch to `taxonomy_diff.yaml`.                                                                                                       |
 
 ---
@@ -77,7 +77,7 @@ MyVault/
 │
 ├── 06_WORK_AND_EDUCATION/          # CAREER, EDUCATION, CERTIFICATES
 │   ├── 01_Education/               # school, diploma, certificates, university
-│   ├── 02_Employer_and_Career/     # Employment record, contracts, business trips (incl. 2012), employerTemplates, CV
+│   ├── 02_EPAM_and_Career/         # Employment record, contracts, business trips (incl. 2012), epamTemplates, CV
 │   └── 03_Certificates/            # Databricks, AWS SkillBuilder, courses
 │
 ├── 07_TRAVEL_AND_RELOCATION/       # TRAVEL, VISAS, RELOCATION
@@ -86,7 +86,7 @@ MyVault/
 │
 ├── 08_HISTORICAL_LABS_AND_ARCHIVE/ # HISTORICAL DATA (10+ years)
 │   ├── 01_Grad_School_and_Student/ # From LABS: PhD studies, student projects, diagrams, schematics
-│   ├── 02_Employer_Early_Projects/ # Old work product from LABS (diagram/schematic photos are kept!)
+│   ├── 02_EPAM_Early_Projects/     # Old work product from LABS (diagram/schematic photos are kept!)
 │   └── 03_Hobby_and_Misc/          # chgk, books, Garmin archive
 │
 └── 99_QUARANTINE_AND_REVIEW/       # Disputed files, "blind" names (42563.pdf, mpdf.pdf) needing review
@@ -112,7 +112,7 @@ MyVault/
 
 ## 4. Why Obsidian
 
-`MyVault/` opens in Obsidian as a local **Vault** on top of ordinary folders (PDFs and scans are not converted to anything else). Every `README.md` becomes a clickable note describing where the paper original is kept. **Claude Code** works directly with `.md` files without requiring any plugins.
+`MyVault/` opens in Obsidian as a local **Vault** on top of ordinary folders (PDFs and scans are not converted to anything else). Every `README.md` becomes a clickable note describing where the paper original is kept. **CodeMie (Claude Code)** works directly with `.md` files without requiring any plugins.
 
 ---
 
@@ -123,8 +123,8 @@ We use the **Script-First, LLM-Second** approach:
 * **80% of the work** is done by free, deterministic Python code (the `./bin/vault` CLI): traversal, SHA-256, `File Bundling`, `rules.yaml` rules, APFS cloning, `disk_space_guard`.
 * **20% of the intelligent work** is distributed across 4 narrow agents (`agents/*.md`), which **perform no file operations** (`cp`/`mv`/`rm`):
   1. `taxonomy-architect` — proposes `taxonomy_diff.yaml` (from statistics, not from reading thousands of files).
-  2. `doc-classifier` — strict JSON only, for the `needs_llm` tail (files like `42563.pdf`, `mpdf.pdf`). Can run through the optional LLM proxy on cheap models (`claude-haiku-5-5`, `gemini-3.5-flash-lite`, `DeepSeek-V4.1-Flash-1017`).
+  2. `doc-classifier` — strict JSON only, for the `needs_llm` tail (files like `42563.pdf`, `mpdf.pdf`). Can run on cheap DIAL models (`claude-haiku-5-5`, `gemini-3.5-flash-lite`, `DeepSeek-V4.1-Flash-1017`).
   3. `safety-reviewer` — read-only audit of the migration plan: integrity of `.p7s`/`.asice`, protection of secrets (`never_sync_to_onedrive` / `never_send_to_llm`), clarity for an outsider.
   4. `catalog-curator` — generates human-friendly descriptions in `README.md` and `00_CATALOG_INDEX.html` from the confirmed SQLite data.
 
-**Synchronization (3-2-1):** `rclone` / `rsync` (dry-run by default) for **Google Drive** (primary cloud + Google Docs export), the **external 250 GB APFS drive**, **Employer OneDrive** (no keys or secrets), and the **home NAS** (SFTP; skipped with a log entry when unavailable).
+**Synchronization (3-2-1):** `rclone` / `rsync` (dry-run by default) for **Google Drive** (primary cloud + Google Docs export), the **external 250 GB APFS drive**, **EPAM OneDrive** (no keys or secrets), and the **home NAS** (SFTP; skipped with a log entry when unavailable).

@@ -1,8 +1,8 @@
-"""Optional LLM proxy batch classifier for the `needs_llm` tail from `vault plan`.
+"""Optional DIAL batch classifier for the `needs_llm` tail from `vault plan`.
 
 The request shape built here is a reasonable best-effort guess at an OpenAI-compatible chat
-completions API, since the exact deployment details of any particular proxy are not available in
-this environment, and the feature stays disabled by default in `config.local.yaml`.
+completions API, since the exact DIAL deployment details are not available in this
+environment, and the feature stays disabled by default in `config.local.yaml`.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import urllib.request
 
 from scripts.core import common
 
-_DEFAULT_KEYCHAIN_SERVICE = "LLM_PROXY_API_KEY"
+_DEFAULT_KEYCHAIN_SERVICE = "DIAL_API_KEY"
 _API_VERSION = "2024-02-01"
 _REQUEST_TIMEOUT_SECONDS = 60
 
@@ -26,20 +26,20 @@ _RESPONSE_ITEM_FIELDS = (
 )
 
 
-class LlmProxyError(Exception):
+class DialApiError(Exception):
     """Raised on a missing API key, network failure, bad HTTP status, or an unparsable response."""
 
 
 def is_enabled(config: dict) -> bool:
-    """Check whether the optional LLM proxy batch classifier is turned on.
+    """Check whether the optional DIAL batch classifier is turned on.
 
     Args:
         config: Parsed `config.local.yaml` mapping.
 
     Returns:
-        True if `llm_proxy.enabled` is set.
+        True if `dial_api.enabled` is set.
     """
-    return config.get("llm_proxy", {}).get("enabled", False)
+    return config.get("dial_api", {}).get("enabled", False)
 
 
 def _build_prompt(items: list[dict], max_chars: int) -> str:
@@ -74,14 +74,14 @@ def _build_prompt(items: list[dict], max_chars: int) -> str:
 
 
 def classify_needs_llm_batch(items: list[dict], config: dict, max_chars: int = 1000) -> list[dict]:
-    """Classify a batch of `needs_llm` files in a single LLM proxy chat-completions request.
+    """Classify a batch of `needs_llm` files in a single DIAL chat-completions request.
 
     Args:
         items: Items to classify. Each has at least `id`, `source_path`, and
             `file_name`, and may carry `text_excerpt`. Callers must have
             already excluded every `never_send_to_llm` item before this is
             called.
-        config: Parsed `config.local.yaml` mapping; read from `config["llm_proxy"]`.
+        config: Parsed `config.local.yaml` mapping; read from `config["dial_api"]`.
         max_chars: Maximum number of `text_excerpt` characters sent per item.
 
     Returns:
@@ -90,20 +90,20 @@ def classify_needs_llm_batch(items: list[dict], config: dict, max_chars: int = 1
         `rationale`. A malformed individual item is silently skipped.
 
     Raises:
-        LlmProxyError: If the Keychain has no API key, the request fails at
+        DialApiError: If the Keychain has no API key, the request fails at
             the network or HTTP-status level, or the top-level response body
             is not parsable JSON.
     """
     if not items:
         return []
 
-    proxy_config = config.get("llm_proxy", {})
-    api_key = common.read_keychain_secret(proxy_config.get("keychain_service", _DEFAULT_KEYCHAIN_SERVICE))
+    dial_config = config.get("dial_api", {})
+    api_key = common.read_keychain_secret(dial_config.get("keychain_service", _DEFAULT_KEYCHAIN_SERVICE))
     if not api_key:
-        raise LlmProxyError("No LLM proxy API key was found in the macOS Keychain.")
+        raise DialApiError("No DIAL API key was found in the macOS Keychain.")
 
-    base_url = proxy_config["base_url"].rstrip("/")
-    model = proxy_config["model"]
+    base_url = dial_config["base_url"].rstrip("/")
+    model = dial_config["model"]
     url = f"{base_url}/openai/deployments/{model}/chat/completions?api-version={_API_VERSION}"
     request_body = json.dumps(
         {"model": model, "messages": [{"role": "user", "content": _build_prompt(items, max_chars)}]}
@@ -119,18 +119,18 @@ def classify_needs_llm_batch(items: list[dict], config: dict, max_chars: int = 1
         with urllib.request.urlopen(request, timeout=_REQUEST_TIMEOUT_SECONDS) as response:
             raw_body = response.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
-        raise LlmProxyError(f"LLM proxy API returned HTTP {exc.code}.") from None
+        raise DialApiError(f"DIAL API returned HTTP {exc.code}.") from None
     except urllib.error.URLError as exc:
-        raise LlmProxyError(f"LLM proxy API request failed: {exc.reason}.") from None
+        raise DialApiError(f"DIAL API request failed: {exc.reason}.") from None
 
     try:
         completion = json.loads(raw_body)
         content = completion["choices"][0]["message"]["content"]
         suggestions = json.loads(content)
     except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
-        raise LlmProxyError(f"LLM proxy API response was not parsable: {exc}.") from None
+        raise DialApiError(f"DIAL API response was not parsable: {exc}.") from None
     if not isinstance(suggestions, list):
-        raise LlmProxyError("LLM proxy API response did not contain a top-level JSON array.")
+        raise DialApiError("DIAL API response did not contain a top-level JSON array.")
 
     results = []
     for suggestion in suggestions:
