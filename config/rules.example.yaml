@@ -194,11 +194,10 @@ categories:
     target_rel_path: '06_WORK_AND_EDUCATION/01_Education'
     media_class: document
 
-  - id: epam_career
+  - id: employer_career
     patterns:
-      - 'EPAM'
-      - 'epamTemplates'
-    target_rel_path: '06_WORK_AND_EDUCATION/02_EPAM_and_Career'
+      - 'employerTemplates'
+    target_rel_path: '06_WORK_AND_EDUCATION/02_Employer_and_Career'
     media_class: document
 
   - id: certificates
@@ -226,7 +225,7 @@ categories:
   - id: labs_early_projects
     patterns:
       - 'LABS'
-    target_rel_path: '08_HISTORICAL_LABS_AND_ARCHIVE/02_EPAM_Early_Projects'
+    target_rel_path: '08_HISTORICAL_LABS_AND_ARCHIVE/02_Employer_Early_Projects'
     media_class: diagram_or_repair_photo
 
   - id: hobby_and_misc

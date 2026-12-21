@@ -51,7 +51,7 @@ sync_targets:
     rclone_remote: "gdrive_legacy"
     target_root: "My Drive/PersonalVault_v1"
   onedrive:
-    rclone_remote: "onedrive_epam"
+    rclone_remote: "onedrive_work"
     target_root: "PersonalVault_v1"
   ext250:
     mount_path: "/Volumes/EXT250"

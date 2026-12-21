@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Cross-harness rules for any AI agent or coding assistant working in this repository,
-regardless of which product is driving it (Claude Code/CodeMie, GitHub Copilot, Antigravity,
+regardless of which product is driving it (Claude Code, GitHub Copilot, Antigravity,
 or any other). Harness-specific adapters (`CLAUDE.md`,
 `.github/copilot-instructions.md`, `.claude/agents/*.md`, `.github/agents/*.agent.md`)
 all defer to this file for the rules themselves.

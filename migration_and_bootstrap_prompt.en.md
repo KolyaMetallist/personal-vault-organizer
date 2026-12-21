@@ -87,7 +87,7 @@ Your task is to create the entire project scaffold strictly per the v1.2 specifi
      `My Drive/PersonalVault_v1/`, without touching the old snapshot).
    - Generation of `reports/taxonomy_diff.yaml`, `reports/gdrive_audit.csv`, and
      `reports/needs_llm.json` (filtered for `never_send_to_llm`).
-   - An optional call to the EPAM DIAL API (key only from the macOS Keychain, `DIAL_API_KEY`).
+   - An optional call to the DIAL API (key only from the macOS Keychain, `DIAL_API_KEY`).
    - Generation of `README.md` in every folder and a fully self-contained `00_CATALOG_INDEX.html`
      (a single file, no CDN) with a tree view, live search, and tooltips.
 5. Write and run tests in `tests/test_vault.py` (checking `File Bundling`, dual `sha256`+`md5`

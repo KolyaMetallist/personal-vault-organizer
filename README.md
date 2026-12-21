@@ -58,7 +58,7 @@ personal-vault-organizer/
 │                                    #  except this folder's own README.md)
 ├── AGENTS.md                        # canonical cross-harness rules (single source
 │                                    #  of truth for CLAUDE.md and copilot-instructions.md)
-├── CLAUDE.md                        # Claude Code / CodeMie adapter
+├── CLAUDE.md                        # Claude Code adapter
 ├── README.md
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
@@ -201,7 +201,7 @@ python -m unittest discover -s tests -v
 
 - [`AGENTS.md`](AGENTS.md) - the canonical, harness-agnostic rules, CLI reference, and
   agent roles.
-- [`CLAUDE.md`](CLAUDE.md) - Claude Code / CodeMie adapter.
+- [`CLAUDE.md`](CLAUDE.md) - Claude Code adapter.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) - dev setup, tests, and how to propose a
   taxonomy/rules change.
 - [`CHANGELOG.md`](CHANGELOG.md) - notable changes, in Keep a Changelog format.

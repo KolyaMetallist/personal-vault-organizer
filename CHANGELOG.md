@@ -60,12 +60,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dropped from their folder IDs and from prose; the specific alma mater, generalized
   to a descriptive placeholder; and specific relocation-country and war-displacement
   status wording, generalized to neutral terms
-- EPAM, DIAL, and CodeMie restored as real names throughout (the `dial_api` config
-  key and module, Keychain service name, employer mentions, and harness references)
-  after confirming both are EPAM's own publicly documented products - EPAM's DIAL is
-  open source on GitHub and EPAM's CodeMie has public docs - so naming them exposes
-  nothing not already public, and the project owner is fine being identifiable as an
-  EPAM employee this way
+- Narrowed the DIAL/CodeMie naming above after further review: `DIAL` stays a real
+  product name (the `dial_api` config key and module, Keychain service name, and
+  API references) - an independently confirmable, vendor-authored open-source
+  project, so naming it exposes nothing not already public - but every other
+  mention of the employer reverts back to a generic "the employer" placeholder,
+  since that is personal employment history rather than a product name; `CodeMie`
+  likewise reverts to plain `Claude Code`, since in this project it is only an
+  access proxy and not a meaningful harness distinction
 
 [Unreleased]: https://github.com/KolyaMetallist/personal-vault-organizer/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/KolyaMetallist/personal-vault-organizer/releases/tag/v0.1.0

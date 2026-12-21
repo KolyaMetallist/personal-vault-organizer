@@ -2,7 +2,7 @@
 
 ## 1. Project Goal
 
-Build a portable, safe (`dry-run` by default), modular CLI tool in **Python 3.11+ / Bash** with a single entry point, **`./bin/vault`**, and parameterless wrappers, **`scripts/shortcuts/*.command`**, controlled by any of three harnesses (**CodeMie / Claude Code**, **Antigravity**, **GitHub Copilot**), that handles the following tasks:
+Build a portable, safe (`dry-run` by default), modular CLI tool in **Python 3.11+ / Bash** with a single entry point, **`./bin/vault`**, and parameterless wrappers, **`scripts/shortcuts/*.command`**, controlled by any of three harnesses (**Claude Code**, **Antigravity**, **GitHub Copilot**), that handles the following tasks:
 
 1. Inventory of scattered sources (`docs`, `bank`, `Documents`, `Downloads`, `property_a`, `med`, `utility_bills`, `LABS`, the external drive, Google Drive, the future `family_member_laptop`).
 2. Deduplication by **SHA-256** (locally) and **MD5** (cross-checked against the Google Drive API without downloading files), separating ordinary media from documents/diagrams/renovation photos.
@@ -22,7 +22,7 @@ personal-vault-organizer/
 ├── bin/
 │   └── vault                       # Single executable CLI (init | scan | gdrive-audit | plan | apply | docs | sync | intake | status)
 ├── AGENTS.md                       # Universal rules for all harnesses
-├── CLAUDE.md                       # Adapter for Claude Code (CodeMie)
+├── CLAUDE.md                       # Adapter for Claude Code
 ├── .claude/agents/                 # Thin references to agents/*.md (read-only permissions)
 ├── .github/
 │   ├── copilot-instructions.md     # Instructions for GitHub Copilot
