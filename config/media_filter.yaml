@@ -4,6 +4,21 @@
 # documents, diagrams, and repair photos that belong in MyVault. Loaded by
 # `common.load_media_filter`. `keep_exceptions` is meant to be checked first
 # and to override an otherwise-matching `regular_media` classification.
+# Exact OS/Finder/Explorer metadata file names with no personal content,
+# matched by exact file_name equality regardless of which folder they sit
+# in. Checked before every other rule in classify_file, so none of these can
+# be swept into a rules.yaml category match or reach needs_llm.json.
+system_junk_filenames:
+  - '.DS_Store'
+  - 'Thumbs.db'
+  - 'desktop.ini'
+  - '.Spotlight-V100'
+  - '.fseventsd'
+  - '.Trashes'
+  - '.TemporaryItems'
+  - '.apdisk'
+  - '.localized'
+
 regular_media_extensions:
   - '.heic'
   - '.jpg'
@@ -33,6 +48,12 @@ keep_exceptions:
     - 'scan'
     - 'схем'
     - 'diagram'
+    - '/certificates/'
+    - '/medical/'
+    - '/delo/'
+    - '/covid/'
+    - '/receipts/'
+    - '/tax/'
   filename_patterns:
     - 'scan'
     - 'скан'

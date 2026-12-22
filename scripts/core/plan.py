@@ -1,9 +1,13 @@
 """Classification and migration-plan construction.
 
 `classify_file` is a pure function that maps one source file to a destination
-folder (or to exclusion) using `rules.yaml` and `media_filter.yaml`. `build_plan`
-wires it together with deduplication, enforces that `File Bundling` members share
-one destination, and writes the `reports/` outputs consumed by `vault plan`.
+folder (or to exclusion) using `rules.yaml` and `media_filter.yaml`. A
+rule-matched document also gets a normalized `target_file_name` from
+`scripts.core.naming`, unless it belongs to a signed bundle - see that
+module's docstring for the naming scheme and its deliberate limits.
+`build_plan` wires it together with deduplication, enforces that `File
+Bundling` members share one destination (folder and, where renamed, name),
+and writes the `reports/` outputs consumed by `vault plan`.
 """
 
 from __future__ import annotations
@@ -16,7 +20,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from scripts.core import common, db, dial_api
+from scripts.core import common, db, dial_api, naming
 
 _FALLBACK_TARGET_REL_PATH = "99_QUARANTINE_AND_REVIEW"
 _EXAMPLE_PATHS_PER_CLUSTER = 5
@@ -43,8 +47,11 @@ class ClassificationOutcome:
             `regular_media`, `system_junk`.
         target_rel_path: Destination directory relative to the vault root, or
             None when the file should not be placed in the vault at all.
-        target_file_name: Destination file name; always equal to the original
-            `file_name` passed to `classify_file`.
+        target_file_name: Destination file name. Equal to the original
+            `file_name` passed to `classify_file`, except for a rule-matched
+            document (`classification_source == "rule"`) that is not part of
+            a signed bundle, which gets `naming.compute_target_file_name`'s
+            normalized name instead.
         security_flag: One of `normal`, `never_send_to_llm`,
             `never_sync_to_onedrive`.
         classification_source: Where the outcome came from: `rule`,
@@ -60,17 +67,29 @@ class ClassificationOutcome:
     confidence: float
 
 
-def classify_file(source_path: str, file_name: str, rules: dict, media_filter: dict) -> ClassificationOutcome:
+def classify_file(
+    source_path: str,
+    file_name: str,
+    rules: dict,
+    media_filter: dict,
+    is_signed_immutable: bool = False,
+    created_at_orig: str | None = None,
+) -> ClassificationOutcome:
     """Classify one file using `rules.yaml` and `media_filter.yaml` heuristics.
 
     Pure function: no I/O, no database access.
 
     Args:
         source_path: Absolute source path, matched against regex patterns.
-        file_name: Base file name, also matched against patterns and echoed
-            back unchanged as `target_file_name`.
+        file_name: Base file name, also matched against patterns.
         rules: Parsed `config/rules.yaml` document.
         media_filter: Parsed `config/media_filter.yaml` document.
+        is_signed_immutable: True if this file belongs to a cryptographically
+            signed bundle. Per the File Bundling hard rule, such a file is
+            never renamed: `target_file_name` stays equal to `file_name`
+            regardless of which branch below matches.
+        created_at_orig: ISO 8601 creation timestamp recorded at scan time,
+            used as the naming fallback date for a rule-matched document.
 
     Returns:
         The resulting `ClassificationOutcome`.
@@ -81,14 +100,30 @@ def classify_file(source_path: str, file_name: str, rules: dict, media_filter: d
     if common.match_any_pattern(rules.get("never_send_to_llm", []), source_path):
         security_flag = "never_send_to_llm"
 
+    if file_name in media_filter.get("system_junk_filenames", []):
+        return ClassificationOutcome(
+            media_class="system_junk",
+            target_rel_path=None,
+            target_file_name=file_name,
+            security_flag=security_flag,
+            classification_source="excluded_media",
+            confidence=1.0,
+        )
+
     for category in rules.get("categories", []):
         if common.match_any_pattern(category.get("patterns", []), source_path):
             if security_flag == "normal" and category.get("security_flag"):
                 security_flag = category["security_flag"]
+            target_rel_path = category.get("target_rel_path")
+            target_file_name = (
+                file_name
+                if is_signed_immutable
+                else naming.compute_target_file_name(file_name, target_rel_path, created_at_orig)
+            )
             return ClassificationOutcome(
                 media_class=category.get("media_class"),
-                target_rel_path=category.get("target_rel_path"),
-                target_file_name=file_name,
+                target_rel_path=target_rel_path,
+                target_file_name=target_file_name,
                 security_flag=security_flag,
                 classification_source="rule",
                 confidence=0.9,
@@ -160,7 +195,10 @@ def _enforce_bundle_consistency(conn: sqlite3.Connection, records: list[db.FileR
     """Force every `File Bundling` member to share its lowest-id member's target folder.
 
     Runs even for members whose `status` is `duplicate`, so a signed bundle
-    member never silently diverges from its sibling's folder.
+    member never silently diverges from its sibling's folder. A non-immutable,
+    rule-matched member's `target_file_name` embeds its category, so it is
+    recomputed too whenever its `target_rel_path` is overridden here -
+    otherwise the name would keep naming a folder it no longer lands in.
 
     Args:
         conn: Open database connection.
@@ -178,9 +216,17 @@ def _enforce_bundle_consistency(conn: sqlite3.Connection, records: list[db.FileR
         members.sort(key=lambda member: member.id)
         canonical_target = members[0].target_rel_path
         for member in members:
-            if member.target_rel_path != canonical_target:
-                db.update_fields(conn, member.id, target_rel_path=canonical_target)
-                member.target_rel_path = canonical_target
+            if member.target_rel_path == canonical_target:
+                continue
+            updates: dict[str, str | None] = {"target_rel_path": canonical_target}
+            if not member.is_signed_immutable and member.classification_source == "rule":
+                updates["target_file_name"] = naming.compute_target_file_name(
+                    member.file_name, canonical_target, member.created_at_orig
+                )
+            db.update_fields(conn, member.id, **updates)
+            member.target_rel_path = canonical_target
+            if "target_file_name" in updates:
+                member.target_file_name = updates["target_file_name"]
     return len(bundle_groups)
 
 
@@ -335,7 +381,14 @@ def build_plan(conn: sqlite3.Connection, config: dict, rules: dict, media_filter
     for record in list(db.iter_all(conn)):
         if record.status == "duplicate":
             continue
-        outcome = classify_file(record.source_path, record.file_name, rules, media_filter)
+        outcome = classify_file(
+            record.source_path,
+            record.file_name,
+            rules,
+            media_filter,
+            is_signed_immutable=record.is_signed_immutable,
+            created_at_orig=record.created_at_orig,
+        )
         db.update_fields(
             conn,
             record.id,
@@ -427,11 +480,28 @@ def _self_check() -> None:
         },
     }
 
-    rule_match = classify_file("/Users/x/bank/statement.pdf", "statement.pdf", rules, media_filter)
+    rule_match = classify_file(
+        "/Users/x/bank/statement.pdf", "statement.pdf", rules, media_filter, created_at_orig="2023-04-15T10:00:00"
+    )
     assert rule_match.classification_source == "rule"
     assert rule_match.target_rel_path == "02_FINANCE_AND_TAX/01_Bank_Statements"
     assert rule_match.security_flag == "never_sync_to_onedrive"
-    assert rule_match.target_file_name == "statement.pdf"
+    assert rule_match.target_file_name == "2023-04-15__Bank_Statements__statement.pdf"
+
+    rule_match_dated_name = classify_file(
+        "/Users/x/bank/2021-01-02_old_statement.pdf", "2021-01-02_old_statement.pdf", rules, media_filter
+    )
+    assert rule_match_dated_name.target_file_name == "2021-01-02__Bank_Statements__old_statement.pdf"
+
+    rule_match_bundle_member = classify_file(
+        "/Users/x/bank/statement.pdf",
+        "statement.pdf",
+        rules,
+        media_filter,
+        is_signed_immutable=True,
+        created_at_orig="2023-04-15T10:00:00",
+    )
+    assert rule_match_bundle_member.target_file_name == "statement.pdf"
 
     stricter_flag_wins = classify_file("/Users/x/secrets/bank/key.txt", "key.txt", rules, media_filter)
     assert stricter_flag_wins.security_flag == "never_send_to_llm"

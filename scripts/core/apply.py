@@ -147,10 +147,12 @@ def _resolve_destination(
     changed here. The one exception is a collision between two *unrelated*
     planned rows that resolve to the same `target_rel_path`/`target_file_name`
     - the later row is disambiguated by inserting its `source_id` before the
-    extension, so neither planned file is ever silently dropped or
-    overwritten. A row that belongs to a signed, immutable bundle must never
-    be renamed, so a collision involving one is left for a human to resolve
-    instead of being renamed.
+    extension, trying `_2`, `_3`, ... after that if the same `source_id`
+    collides more than once on the same name (e.g. several same-named room
+    photos routed to one shared folder) - so no planned file is ever silently
+    dropped or overwritten, no matter how many rows collide. A row that
+    belongs to a signed, immutable bundle must never be renamed, so a
+    collision involving one is left for a human to resolve instead.
 
     Args:
         row: Planned file record.
@@ -166,24 +168,32 @@ def _resolve_destination(
     dest_dir = vault_root / row.target_rel_path
     dest = dest_dir / row.target_file_name
 
-    if dest in claimed and claimed[dest] != row.id:
-        if row.is_signed_immutable:
-            notes.append(
-                f"ERROR: {row.source_path} is part of a signed, immutable bundle and collides "
-                f"with another planned file at {dest}; it must not be renamed, so it was left "
-                "unapplied this run. Resolve the collision manually (e.g. adjust rules.yaml)."
-            )
-            return None
-        stem, dot, ext = row.target_file_name.rpartition(".")
-        disambiguated = f"{stem}__{row.source_id}{dot}{ext}" if dot else f"{row.target_file_name}__{row.source_id}"
-        dest = dest_dir / disambiguated
-        notes.append(
-            f"NOTE: {row.source_path} collides with another planned file at "
-            f"{dest_dir / row.target_file_name}; applied as {disambiguated} instead."
-        )
+    if dest not in claimed or claimed[dest] == row.id:
+        claimed[dest] = row.id
+        return dest
 
-    claimed[dest] = row.id
-    return dest
+    if row.is_signed_immutable:
+        notes.append(
+            f"ERROR: {row.source_path} is part of a signed, immutable bundle and collides "
+            f"with another planned file at {dest}; it must not be renamed, so it was left "
+            "unapplied this run. Resolve the collision manually (e.g. adjust rules.yaml)."
+        )
+        return None
+
+    stem, dot, ext = row.target_file_name.rpartition(".")
+    base_stem, suffix = (stem, f"{dot}{ext}") if dot else (row.target_file_name, "")
+    disambiguated = dest_dir / f"{base_stem}__{row.source_id}{suffix}"
+    attempt = 2
+    while disambiguated in claimed and claimed[disambiguated] != row.id:
+        disambiguated = dest_dir / f"{base_stem}__{row.source_id}_{attempt}{suffix}"
+        attempt += 1
+
+    notes.append(
+        f"NOTE: {row.source_path} collides with another planned file at "
+        f"{dest_dir / row.target_file_name}; applied as {disambiguated.name} instead."
+    )
+    claimed[disambiguated] = row.id
+    return disambiguated
 
 
 def _is_folder_bundle(row: db.FileRecord) -> bool:

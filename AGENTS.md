@@ -36,8 +36,14 @@ is deterministic Python (scan, hash, dedup, bundle, classify, copy), and the rem
   only generic, configurable paths (via `config/config.local.yaml`, which is
   machine-specific and git-ignored); any self-check or test uses
   `tempfile.TemporaryDirectory` and never touches a real home folder.
-- **No renaming.** `target_file_name` always equals the original `file_name`. This tool
-  only moves files between folders - it never renames them, even as an opt-in feature.
+- **Normalized naming, bundle-safe.** A rule-matched ordinary document gets a
+  deterministic `target_file_name` of `YYYY-MM-DD__Category__ShortDescription.ext`
+  (`scripts/core/naming.py`); the date prefers a date found in the original file name,
+  falling back to the recorded `birthtime`/`mtime`. Any file belonging to a
+  cryptographically signed bundle keeps `target_file_name` identical to its original
+  `file_name` - never renamed, per the File Bundling rule above. Either way, the
+  original source file itself is never touched: only the copy's name inside
+  `MyVault/` is computed this way.
 
 ## CLI subcommands (`./bin/vault`)
 

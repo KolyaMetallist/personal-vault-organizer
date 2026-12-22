@@ -9,10 +9,11 @@ bug reports and pull requests are welcome, and review is kept lightweight.
 
 > [!WARNING]
 > Never bypass `./bin/vault` with direct file operations on vault data, and never
-> relax the hard safety rules: zero data loss, dry-run-by-default, File Bundling,
-> secret handling, and no renaming. See [`AGENTS.md`](AGENTS.md) for the canonical,
-> full statement of these rules - this guide doesn't restate them, and a PR that
-> weakens any of them won't be merged.
+> relax the hard safety rules: zero data loss, dry-run-by-default, File Bundling
+> (a signed bundle is never renamed), secret handling, and normalized naming for
+> ordinary documents. See [`AGENTS.md`](AGENTS.md) for the canonical, full statement
+> of these rules - this guide doesn't restate them, and a PR that weakens any of
+> them won't be merged.
 
 ## Dev Setup
 
