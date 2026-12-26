@@ -1,7 +1,7 @@
 # 🗂️ Personal Vault Organizer
 
 [![Release](https://img.shields.io/github/v/release/KolyaMetallist/personal-vault-organizer?style=flat-square&label=version)](https://github.com/KolyaMetallist/personal-vault-organizer/releases)
-[![Python](https://img.shields.io/badge/python-3.11%2B-blue?style=flat-square)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/python-3.11--3.13-blue?style=flat-square)](https://www.python.org/)
 [![Tests](https://img.shields.io/github/actions/workflow/status/KolyaMetallist/personal-vault-organizer/tests.yml?branch=main&label=tests&style=flat-square)](https://github.com/KolyaMetallist/personal-vault-organizer/actions/workflows/tests.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green.svg?style=flat-square)](LICENSE)
 [![PyYAML](https://img.shields.io/pypi/v/PyYAML?label=PyYAML&style=flat-square&color=blue)](https://pypi.org/project/PyYAML/)
@@ -86,7 +86,7 @@ personal-vault-organizer/
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
 ├── LICENSE
-└── requirements.txt
+└── pyproject.toml                    # package metadata, Python range, and dependencies
 ```
 
 ## 🚀 Quickstart
@@ -94,7 +94,8 @@ personal-vault-organizer/
 Run these in order - double-click each `.command` file in Finder, or run the
 equivalent from a terminal:
 
-1. Install the one dependency and create the config/database template:
+1. Install the project and document-recognition dependencies in `.venv`, then
+   create the config/database template:
 
    ```bash
    ./scripts/shortcuts/00_setup.command
@@ -260,8 +261,9 @@ and `vault content-apply --report <json>`. Pass `--recognize --dial` (or `--no-d
 for local-only) to run the layered recognition pipeline (`scripts/core/recognize.py`)
 and write a private `<report-stem>-recognition.json` (`0600`) with local extraction
 (text layer, metadata, barcodes/QR, MRZ, perceptual hashing, OCR) and, for files not
-flagged `never_send_to_llm`, DIAL vision classification. Optional dependencies
-live in `requirements-recognition.txt`; on macOS, `tesseract`, `tesseract-lang`,
+flagged `never_send_to_llm`, DIAL vision classification. Optional Python
+dependencies are available with the `recognition` extra in `pyproject.toml`; on
+macOS, `tesseract`, `tesseract-lang`,
 `zbar`, and `exiftool` are recommended via Homebrew. See the
 [content-review skill](.agents/skills/vault-content-review/SKILL.md) for date-prefixed names,
 selective review and the confirmed apply procedure. Applied destinations remain
@@ -372,9 +374,7 @@ permissions.
 
 ```bash
 python3.11 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-# Optional layered recognition dependencies for `content-review --recognize`:
-# pip install -r requirements-recognition.txt
+pip install -e ".[recognition,dev]"
 python -m unittest discover -s tests -v
 ```
 

@@ -56,7 +56,7 @@ def _require_yaml() -> None:
         raise VaultConfigError(
             "PyYAML is required but not installed. Run "
             "scripts/shortcuts/00_setup.command, or "
-            "`python3 -m pip install --user -r requirements.txt`."
+            "`python3 -m pip install -e .`."
         ) from _YAML_IMPORT_ERROR
 
 

@@ -753,5 +753,14 @@ def main(argv: list[str]) -> int:
         conn.close()
 
 
+def console_main() -> int:
+    """Run the CLI using the current process arguments.
+
+    Returns:
+        Process exit code.
+    """
+    return main(sys.argv[1:])
+
+
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))

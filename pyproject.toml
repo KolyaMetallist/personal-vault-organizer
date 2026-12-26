@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "personal-vault-organizer"
+version = "0.2.0"
+description = "A local-first CLI for safely organizing personal files"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "PyYAML>=6.0",
+    "xlrd>=2.0.2,<3.0",
+]
+
+[project.optional-dependencies]
+recognition = [
+    "pymupdf>=2.0",
+    "openpyxl>=3.1",
+    "python-docx>=1.1",
+    "python-pptx>=1.0",
+    "filetype>=1.2",
+    "Pillow>=11.0",
+    "pillow-heif>=1.0",
+    "opencv-python-headless>=4.10",
+    "imagehash>=4.3",
+    "ExifRead>=3.0",
+    "zxing-cpp>=2.3",
+    "pyzbar>=0.1.9",
+    "mrz>=0.6",
+    "pytesseract>=0.3.13",
+    "onnxruntime>=1.20",
+    "rapidocr>=3.0",
+]
+dev = ["pytest>=8"]
+
+[project.scripts]
+vault = "scripts.core.cli:console_main"
+
+[tool.setuptools.packages.find]
+include = ["scripts", "scripts.core"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

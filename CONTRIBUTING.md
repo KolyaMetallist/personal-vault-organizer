@@ -24,16 +24,16 @@ bug reports and pull requests are welcome, and review is kept lightweight.
    cd personal-vault-organizer
    ```
 
-2. Create and activate a Python 3.11+ virtual environment:
+2. Create and activate a Python 3.11–3.13 virtual environment:
 
    ```bash
    python3.11 -m venv .venv && source .venv/bin/activate
    ```
 
-3. Install dependencies:
+3. Install the project, recognition dependencies, and test tools:
 
    ```bash
-   pip install -r requirements.txt
+   pip install -e ".[recognition,dev]"
    ```
 
 ## Running Tests

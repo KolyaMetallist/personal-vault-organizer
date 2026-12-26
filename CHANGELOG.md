@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Project dependencies and supported Python range are now declared in `pyproject.toml`; the shared CI matrix uses the declared `>=3.11,<3.14` range.
+- Added the shared version-based auto-tag workflow.
+
 ## [0.2.0] - 2026-12-27
 
 ### Added

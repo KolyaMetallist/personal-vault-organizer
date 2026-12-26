@@ -13,4 +13,5 @@ jobs:
   test:
     uses: KolyaMetallist/nabazhenov-ci-cd-workflows/.github/workflows/python-tests.yml@main
     with:
-      project_type: requirements
+      project_type: pyproject
+      extras: recognition,dev
