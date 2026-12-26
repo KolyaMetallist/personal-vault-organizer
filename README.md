@@ -1,8 +1,8 @@
 # 🗂️ Personal Vault Organizer
 
+[![Tests](https://img.shields.io/github/actions/workflow/status/KolyaMetallist/personal-vault-organizer/tests.yml?branch=main&label=tests&style=flat-square)](https://github.com/KolyaMetallist/personal-vault-organizer/actions/workflows/tests.yml)
 [![Release](https://img.shields.io/github/v/release/KolyaMetallist/personal-vault-organizer?style=flat-square&label=version&color=7E57C2)](https://github.com/KolyaMetallist/personal-vault-organizer/releases)
 [![Python](https://img.shields.io/badge/python-3.11--3.13-306998?style=flat-square)](https://www.python.org/)
-[![Tests](https://img.shields.io/github/actions/workflow/status/KolyaMetallist/personal-vault-organizer/tests.yml?branch=main&label=tests&style=flat-square)](https://github.com/KolyaMetallist/personal-vault-organizer/actions/workflows/tests.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-2E7D32.svg?style=flat-square)](LICENSE)
 [![PyYAML](https://img.shields.io/pypi/v/PyYAML?label=PyYAML&style=flat-square&color=8C6D1F)](https://pypi.org/project/PyYAML/)
 [![xlrd](https://img.shields.io/pypi/v/xlrd?label=xlrd&style=flat-square&color=558B2F)](https://pypi.org/project/xlrd/)
