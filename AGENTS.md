@@ -6,6 +6,16 @@ or any other). Harness-specific adapters (`CLAUDE.md`,
 `.github/copilot-instructions.md`, `.claude/agents/*.md`, `.github/agents/*.agent.md`)
 all defer to this file for the rules themselves.
 
+Skills and agents have one source of truth under `.agents/`:
+
+| What | Canonical file | Antigravity | GitHub Copilot | Claude Code |
+| --- | --- | --- | --- | --- |
+| Skills | `.agents/skills/<name>/SKILL.md` | reads it directly | reads it directly | `.claude/skills/<name>` symlink |
+| Agents | `.agents/agents/<name>.md` | reads it directly | `.github/agents/<name>.agent.md` adapter | `.claude/agents/<name>.md` adapter |
+
+Agent adapters only carry harness-specific frontmatter (tool permissions differ between
+harnesses) and tell the agent to read the canonical file. Edit only the canonical files.
+
 ## What this repository is
 
 `personal-vault-organizer` is a CLI tool, `./bin/vault`, that organizes one person's
@@ -21,72 +31,152 @@ is deterministic Python (scan, hash, dedup, bundle, classify, copy), and the rem
 - **Zero data loss.** No source/original file is ever deleted or moved. Nothing in this
   codebase calls `os.remove`, `os.unlink`, `shutil.rmtree`, or `shutil.move` on user
   data.
+- **Archive duplicates need complete proof.** An archive is a duplicate only when
+  every regular payload member has an exact SHA-256 match to a separately indexed
+  file outside that archive. Matching names or partial overlap are insufficient.
+  Keep encrypted, unreadable, signed/protected, nested, or otherwise unverified
+  archives. Preserve the source archive and all source files; report a fully verified
+  in-vault copy as a removal candidate, and do not remove it without explicit
+  confirmation and an index-aware missing-copy reconciliation.
 - **Dry-run by default.** `vault apply` and `vault sync` only write to disk or transfer
   data over the network when the caller explicitly passes `--execute`.
 - **File Bundling is unbreakable.** Files belonging to a cryptographically signed
-  bundle (an `.asice` container, or a `.p7s` file plus its base file) travel as a
-  whole: never renamed, never split across different target folders.
+  bundle (an `.asice` or archive-format `.adoc` container, or a `.p7s` file plus
+  its base file) travel as a whole: never automatically renamed, never split across
+  different target folders. Only a reviewed `signed-apply` with an explicit
+  `suggested_file_name` may rename a member; it must keep the signature extension
+  chain (e.g. `.pdf.asice`, `.pdf.p7s`) and the shared base name of the bundle. Plain-text AsciiDoc `.adoc` files are not signed containers.
+  New scans also conservatively protect PDFs with visible signature markers and
+  their same-stem DOCX partners. Marker detection does not validate signatures or
+  prove that files without markers are unsigned; applied index flags change only
+  through an explicit reviewed `signed-flags` update.
 - **Secrets stay out of view.** Never print, log, or embed a secret value (API keys,
-  Keychain output, auth headers). The `DIAL_API_KEY` is read only from the macOS
-  Keychain (`security find-generic-password -s DIAL_API_KEY -w`) and is never
-  hardcoded.
+  Keychain output, auth headers). DIAL reads the API key only from the macOS
+  Keychain using the configured `dial_api.keychain_service` (default:
+  `DIAL_API_KEY`); the secret is never hardcoded.
 - **`never_send_to_llm` is absolute.** A file flagged `never_send_to_llm` must never
-  reach `reports/needs_llm.json` or any network call.
+  reach `reports/plan/needs_llm.json` or any network call.
+- **Layered recognition, DIAL-first for eligible files.** For files **not** flagged
+  `never_send_to_llm` (including scans and PDFs), prefer the layered recognition
+  pipeline (`./bin/vault content-review --recognize --dial`): local Python/OCR
+  extraction first (text layer, metadata, barcodes/QR, MRZ, perceptual hashing,
+  Tesseract/RapidOCR/Apple Vision), then DIAL API (vision + text) to classify
+  and propose folder/name. Only escalate files flagged `needs_agent_review` (low
+  confidence or DIAL error) to the coding assistant directly, to conserve assistant
+  tokens. Never send `never_send_to_llm` files (recovery codes, keys, credentials)
+  to DIAL or any external service.
+- **Passport OCR reports require human review.** `passport-review` stores no OCR text
+  and only proposes names. Verify issue years against identity pages and page labels
+  against the scans before `passport-apply`; after an executed apply, use its
+  `-applied.json` mapping and regenerated vault documentation as the current state.
+- **Applied paths are authoritative.** `scan`, `plan`, and `intake` must not reset
+  applied destinations or queue them again. Use the
+  [content-review skill](.agents/skills/vault-content-review/SKILL.md) for reviewed name changes
+  in other vault folders. Refresh exports from the index without reclassifying it.
+- **Every fine-tuning goes through the index.** Agents and skills must never `mv`,
+  rename or delete vault files directly. Renames, folder renames and moves to another
+  folder are applied with `content-apply`/`passport-apply`, or with `signed-apply`
+  for supported protected files, which update the index,
+  record folder aliases and mark moved files `manual`. A later `plan` routes new files
+  through renamed folders and, for a source folder whose applied files were all moved
+  manually to one folder, into that folder (`learned`).
 - **No real personal paths in this repository's own code.** Source code and tests use
   only generic, configurable paths (via `config/config.local.yaml`, which is
   machine-specific and git-ignored); any self-check or test uses
   `tempfile.TemporaryDirectory` and never touches a real home folder.
 - **Normalized naming, bundle-safe.** A rule-matched ordinary document gets a
-  deterministic `target_file_name` of `YYYY-MM-DD__Category__ShortDescription.ext`
-  (`scripts/core/naming.py`); the date prefers a date found in the original file name,
-  falling back to the recorded `birthtime`/`mtime`. Any file belonging to a
-  cryptographically signed bundle keeps `target_file_name` identical to its original
-  `file_name` - never renamed, per the File Bundling rule above. Either way, the
-  original source file itself is never touched: only the copy's name inside
-  `MyVault/` is computed this way.
+  deterministic `target_file_name` of `YYYY-MM-DD_ShortDescription.ext`
+  (`scripts/core/naming.py`). The category is not repeated inside the name - the
+  destination folder already carries it. The date prefers one written in the original
+  file name (ISO, `DD.MM.YYYY`, and the bare 8-digit forms of both, each confirmed as
+  a real calendar date and removed from the description so it is not written twice),
+  falling back to the recorded `birthtime`/`mtime` and omitted entirely when neither
+  is plausible - a year before 1995 is treated as a transfer artifact, not a date.
+  Names are capped at 80 characters and 130 UTF-8 bytes (an eCryptfs share on the NAS
+  target caps at 143) by cutting from the *middle*, keeping the tail, since version
+  markers like `_v2` or `_Validation_Report` live at the end.
+- **Meaningful names require evidence.** Across the vault, bare labels such as
+  `заява2`, `шаблон`, scanner and camera identifiers are review candidates, not
+  descriptions. Inspect content via local extraction and DIAL API (for files
+  not flagged `never_send_to_llm`), escalating unclear files to the assistant or
+  human review; propose a substantive name only when supported by the evidence.
+  Leave uncertain files unchanged and list their paths for human review. Immutable
+  signed names and inseparable bundles retain their existing safety protections.
+- **Country grouping follows evidence.** Where a topic contains documents from
+  different countries, use country subfolders when practical: `01_UA`, `02_BG`,
+  `03_AT` for Ukraine, Bulgaria and Austria. Do not infer a country from an
+  ambiguous filename or apply a broad routing override; keep uncertain items for
+  review and preserve signed bundles and existing case boundaries.
+- **A planned destination is unique and honest.** `plan` guarantees no two planned
+  rows share a `target_rel_path` + `target_file_name`, appending a short digest of the
+  source path where shortening made two names collide, so `reports/plan/migration_plan.csv`
+  shows the name a file will actually get. `build_plan` re-checks this and refuses to
+  write a report that breaks it.
+- **Names that must survive verbatim.** A cryptographically signed bundle member is
+  never automatically renamed, per the File Bundling rule above - including a compound extension
+  such as `x.pdf.asice.zip` or `x.docx.p7s.signs.pdf`, where the signature is not the
+  last segment. Neither is an opaque directory copied as one tree: a signed `.asice`
+  container, or a DICOM study export, which its bundled viewer resolves through its own
+  `DICOMDIR` index and which therefore must not be flattened into individual files.
+  Such a name may exceed the length cap; breaking a signature is worse.
+- Either way, the original source file itself is never touched: only the copy's name
+  inside `MyVault/` is computed this way.
 
 ## CLI subcommands (`./bin/vault`)
 
 | Subcommand                                                  | Description                                                                                                                                                                                                                                                                           |
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `init`                                                      | Checks the volume and free space, creates `_META/vault.db` and a `config/config.local.yaml` template.                                                                                                                                                                                 |
-| `scan [--source ID]`                                        | Read-only walk of configured sources: computes SHA-256 and MD5, extracts `birthtime`/`mtime`, detects File Bundling.                                                                                                                                                                  |
+| `scan [--source ID]`                                        | Read-only walk of configured sources: computes SHA-256 and MD5, extracts `birthtime`/`mtime`, detects File Bundling. A directory that is one opaque unit (`.asice` container, DICOM study export) is recorded as a single row and not descended into.                                 |
 | `gdrive-audit [--include-shared] [--download-unique]`       | Read-only audit of legacy Google Drive via `rclone`/Drive API; sorts files into 4 buckets and writes a CSV and HTML report.                                                                                                                                                           |
-| `plan`                                                      | Applies `rules.yaml` and `media_filter.yaml`, flags duplicates and `never_send_to_llm` files, writes `reports/migration_plan.csv`, `reports/needs_llm.json` (optionally pre-annotated by the DIAL batch classifier when `dial_api.enabled` is set), and `reports/taxonomy_diff.yaml`. |
+| `plan`                                                      | Applies `rules.yaml` and `media_filter.yaml`, flags duplicates and `never_send_to_llm` files, writes `reports/plan/migration_plan.csv`, `reports/plan/needs_llm.json` (optionally pre-annotated by the DIAL batch classifier when `dial_api.enabled` is set), and `reports/plan/taxonomy_diff.yaml`. |
 | `apply [--mode clone\|copy] [--execute]`                    | Lays planned files out under the vault root, preserving macOS dates. Dry-run unless `--execute` is passed; never deletes or moves originals.                                                                                                                                          |
-| `docs`                                                      | Generates a `README.md` in each populated folder and the self-contained `00_CATALOG_INDEX.html`.                                                                                                                                                                                      |
+| `passport-review --folder RELATIVE_PATH --report PATH`      | Uses local macOS OCR to write a private, review-only passport naming proposal. Omits opaque camera/scanner names, keeps meaningful source labels, and disambiguates duplicate proposals. Never includes OCR text or renames files; every proposal needs human verification. |
+| `passport-apply --report PATH [--execute]`                   | Validates and applies a reviewed passport report to indexed vault copies only. Dry-run by default; checks report privacy, paths, hashes, and database records, updates the index, writes a private `-applied.json` path-mapping report, and regenerates README files and the catalog after execution. Source originals outside the vault are unchanged. |
+| `content-review --folder RELATIVE_PATH --report PATH [--recognize] [--dial\|--no-dial]` | Creates a private manifest for reviewed semantic renames and moves. With `--recognize`, runs layered local extraction (text, metadata, barcodes, MRZ, perceptual hash, OCR) and, when DIAL is enabled and a file is not `never_send_to_llm`, DIAL vision classification, writing a private `<report-stem>-recognition.json` (`0600`). |
+| `content-apply --report PATH [--execute]`                    | Validates and applies a reviewed content-review manifest to indexed vault copies only. Dry-run by default; updates the index, records folder aliases, and refreshes vault documentation. |
+| `signed-review --folder RELATIVE_PATH --report PATH [--include PATH ...]` | Creates a private review of protected files, detected bundle partners and explicitly included case companions; case membership and destinations require human review. |
+| `signed-apply --report PATH [--execute]`                    | Moves reviewed protected files and optionally renames them via `suggested_file_name`, keeping the signature extension chain and the shared bundle base name. Dry-run by default; verifies paths, hashes, indexed bundles and collisions, and keeps a private recovery journal. |
+| `signed-flags --report PATH [--execute]`                    | Strengthens applied protection flags from a verified `signed-review` inventory without moving files; dry-run by default. |
+| `signed-recover --journal PATH [--execute]`                | Checks and reconciles a pending protected-file move journal after an interruption. Dry-run by default. |
+| `docs`                                                      | Generates a `README.md` in each populated folder and the self-contained `00_CATALOG_INDEX.html`, and re-exports all `reports/` files from the index without reclassifying.                                                                                                            |
 | `sync [--target gdrive\|onedrive\|ext250\|nas] [--execute]` | Dry-run by default wrapper around `rsync`/`rclone` to back up the vault to one target.                                                                                                                                                                                                |
 | `intake`                                                    | Incrementally scans inbox-like locations (Downloads, `00_INBOX`, `00_Inbox_Staging/from_gdrive_legacy`) and re-plans via the same `plan` step, including the optional DIAL batch classifier when `dial_api.enabled` is set.                                                           |
 | `status`                                                    | Prints a summary: totals, duplicates, bundles, `needs_llm` size, `gdrive-audit` status, free disk space.                                                                                                                                                                              |
 
+`reconcile-missing --folder RELATIVE_PATH --report PATH` creates a private review
+of already-missing indexed copies. After review, `reconcile-missing --report PATH
+--execute` records content-based tombstones and refreshes index reports without
+deleting files. It does not refresh the vault catalog or README files.
+
 ## The four agents
 
-See `agents/*.md` for each agent's full role, inputs, outputs, and hard rules; this
+See `.agents/agents/*.md` for each agent's full role, inputs, outputs, and hard rules; this
 section is a one-paragraph summary of each.
 
-`taxonomy-architect` (`agents/taxonomy-architect.md`) reads aggregate statistics -
-`reports/taxonomy_diff.yaml`, `reports/migration_plan.csv`, and `vault status` output -
+`taxonomy-architect` (`.agents/agents/taxonomy-architect.md`) reads aggregate statistics -
+`reports/plan/taxonomy_diff.yaml`, `reports/plan/migration_plan.csv`, and `vault status` output -
 together with the current `config/taxonomy.yaml` and `config/rules.yaml`, and proposes
 refinements (a new subfolder, a new regex rule) as a written suggestion for a human to
 apply by hand. It reasons from statistics and clusters, never from reading through
 individual files.
 
-`doc-classifier` (`agents/doc-classifier.md`) receives only the already-filtered tail
-of `reports/needs_llm.json` (file name, old path, and up to 1000 characters of
+`doc-classifier` (`.agents/agents/doc-classifier.md`) receives only the already-filtered tail
+of `reports/plan/needs_llm.json` (file name, old path, and up to 1000 characters of
 extracted text), with every `never_send_to_llm` file removed before it ever reaches
 this agent. It replies with strict JSON only: `id`, `suggested_target_rel_path`,
 `suggested_category`, `confidence`, and `rationale`. It is small and cheap enough to
 run on inexpensive models.
 
-`safety-reviewer` (`agents/safety-reviewer.md`) is a read-only auditor that checks
-`reports/migration_plan.csv` and the vault database before `vault apply` runs for
+`safety-reviewer` (`.agents/agents/safety-reviewer.md`) is a read-only auditor that checks
+`reports/plan/migration_plan.csv` and the vault database before `vault apply` runs for
 real: every signed bundle keeps all of its members mapped to the same target folder
 and unrenamed, no `never_send_to_llm` file leaked into `needs_llm.json`, no
 `never_sync_to_onedrive` file ended up somewhere that would sync to OneDrive, and the
 plan would make sense to a non-programmer. It reports pass/fail findings and changes
 nothing.
 
-`catalog-curator` (`agents/catalog-curator.md`) reads the confirmed, already-applied
+`catalog-curator` (`.agents/agents/catalog-curator.md`) reads the confirmed, already-applied
 database rows for one target folder at a time and writes improved, human-friendly
 description text. It is the one exception to "agents never touch files": it may edit
 the already-generated `README.md` files that `scripts/core/catalog.py` created under

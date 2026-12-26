@@ -1,0 +1,308 @@
+"""Regression tests for planning and OneDrive security boundaries."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from scripts.core import cli, common, db, plan, sync
+
+
+class PlanSecurityRegressionTests(unittest.TestCase):
+    """Exercise security propagation and LLM candidate filtering."""
+
+    def test_category_can_raise_but_not_lower_security(self) -> None:
+        rules = {
+            "never_sync_to_onedrive": ["/bank/"],
+            "never_send_to_llm": ["/secret/"],
+            "categories": [
+                {
+                    "patterns": ["/vault_keys/"],
+                    "target_rel_path": "keys",
+                    "media_class": "document",
+                    "security_flag": "never_send_to_llm",
+                },
+                {
+                    "patterns": ["/weak/"],
+                    "target_rel_path": "other",
+                    "media_class": "document",
+                    "security_flag": "never_sync_to_onedrive",
+                },
+            ],
+        }
+        raised = plan.classify_file("/Users/x/bank/vault_keys/sign.p12", "sign.p12", rules, {})
+        retained = plan.classify_file("/Users/x/secret/weak/a.pdf", "a.pdf", rules, {})
+        self.assertEqual(raised.security_flag, "never_send_to_llm")
+        self.assertEqual(retained.security_flag, "never_send_to_llm")
+
+    def test_bundle_includes_duplicate_flag_and_skips_excluded_first_destination(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            conn = db.connect(root / "test.db")
+            try:
+                for name, bundle_id, digest in (
+                    ("canonical.pdf", None, "same"),
+                    (".DS_Store", "bundle", None),
+                    ("public.pdf", "bundle", None),
+                    ("secret.pdf", "bundle", "same"),
+                ):
+                    db.upsert_file_record(
+                        conn,
+                        db.FileRecord(
+                            source_id="example",
+                            source_path=f"/example/{name}",
+                            file_name=name,
+                            ext=Path(name).suffix.lstrip("."),
+                            size_bytes=1,
+                            sha256=digest,
+                            bundle_id=bundle_id,
+                        ),
+                    )
+                rules = {"never_send_to_llm": ["secret"], "categories": []}
+                with patch.object(common, "get_repo_root", return_value=root):
+                    plan.build_plan(
+                        conn, {"dial_api": {"enabled": False}}, rules, {"system_junk_filenames": [".DS_Store"]}
+                    )
+                members = [record for record in db.iter_all(conn) if record.bundle_id]
+            finally:
+                conn.close()
+        self.assertEqual({member.security_flag for member in members}, {"never_send_to_llm"})
+        self.assertEqual(members[1].status, "planned")
+        self.assertEqual(members[1].target_rel_path, "99_QUARANTINE_AND_REVIEW")
+        self.assertEqual(members[2].status, "duplicate")
+
+    def test_llm_outputs_exclude_duplicate_and_inside_bundle_and_protect_opaque_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            opaque = root / "container.asice"
+            opaque.mkdir()
+            conn = db.connect(root / "test.db")
+            try:
+                for path, digest in (
+                    (opaque, None),
+                    (opaque / "secret.pdf", "child"),
+                    (root / "ordinary.pdf", "same"),
+                    (root / "duplicate.pdf", "same"),
+                ):
+                    db.upsert_file_record(
+                        conn,
+                        db.FileRecord(
+                            source_id="example",
+                            source_path=str(path),
+                            file_name=path.name,
+                            ext=path.suffix.lstrip("."),
+                            size_bytes=1,
+                            sha256=digest,
+                            classification_source="needs_llm",
+                        ),
+                    )
+                with (
+                    patch.object(common, "get_repo_root", return_value=root),
+                    patch.object(plan.dial_api, "is_enabled", return_value=True),
+                    patch.object(plan.dial_api, "classify_needs_llm_batch", return_value=[]) as dial,
+                ):
+                    result = plan.build_plan(conn, {}, {"never_send_to_llm": ["secret"], "categories": []}, {})
+                records = list(db.iter_all(conn))
+                items = json.loads(result.needs_llm_json.read_text(encoding="utf-8"))
+                proposals = common.load_yaml(result.taxonomy_diff_yaml)["proposals"]
+            finally:
+                conn.close()
+        self.assertEqual([record.status for record in records], ["planned", "inside_bundle", "planned", "duplicate"])
+        self.assertEqual(records[0].security_flag, "never_send_to_llm")
+        self.assertEqual(result.needs_llm, 2)
+        self.assertEqual([item["id"] for item in items], [records[2].id])
+        sent_fields = ("id", "source_path", "file_name")
+        self.assertEqual(dial.call_args.args[0], [{key: item[key] for key in sent_fields} for item in items])
+        self.assertEqual(sum(proposal["file_count"] for proposal in proposals), 2)
+
+    def test_security_flows_across_opaque_bundle_and_duplicate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            opaque = root / "container.asice"
+            opaque.mkdir()
+            conn = db.connect(root / "test.db")
+            try:
+                for path, digest, bundle_id in (
+                    (opaque, None, "opaque"),
+                    (root / "opaque-sibling.pdf", None, "opaque"),
+                    (opaque / "secret.pdf", "secret-child", None),
+                    (root / "canonical.pdf", "shared", "other"),
+                    (root / "canonical-sibling.pdf", None, "other"),
+                    (root / "secret-copy.pdf", "shared", None),
+                ):
+                    db.upsert_file_record(
+                        conn,
+                        db.FileRecord(
+                            source_id="example",
+                            source_path=str(path),
+                            file_name=path.name,
+                            ext=path.suffix.lstrip("."),
+                            size_bytes=1,
+                            sha256=digest,
+                            bundle_id=bundle_id,
+                        ),
+                    )
+                with patch.object(common, "get_repo_root", return_value=root):
+                    plan.build_plan(conn, {}, {"never_send_to_llm": ["secret"]}, {})
+                records = {record.file_name: record for record in db.iter_all(conn)}
+            finally:
+                conn.close()
+        self.assertEqual(records["secret.pdf"].status, "inside_bundle")
+        self.assertIsNone(records["secret.pdf"].target_rel_path)
+        self.assertEqual(records["secret-copy.pdf"].status, "duplicate")
+        for name in ("container.asice", "opaque-sibling.pdf", "canonical.pdf", "canonical-sibling.pdf"):
+            self.assertEqual(records[name].security_flag, "never_send_to_llm", name)
+
+
+class SyncSecurityRegressionTests(unittest.TestCase):
+    """Exercise generated filters and error propagation without running a sync."""
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.config = {
+            "vault_root": str(self.root),
+            "db_path": "vault.db",
+            "sync_targets": {"onedrive": {"rclone_remote": "remote", "target_root": "vault"}},
+        }
+        self.conn = db.connect(self.root / "vault.db")
+        self.addCleanup(self.conn.close)
+
+    def _record(self, name: str, flag: str, status: str = "planned", folder: str = "renamed") -> None:
+        """Insert a synthetic planned record."""
+        db.upsert_file_record(
+            self.conn,
+            db.FileRecord(
+                source_id="example",
+                source_path=f"/source/{name}",
+                file_name=name,
+                ext=None,
+                size_bytes=1,
+                security_flag=flag,
+                status=status,
+                target_rel_path=folder,
+                target_file_name=name,
+            ),
+        )
+
+    def test_onedrive_uses_actual_paths_and_runs_dry_by_default(self) -> None:
+        self._record("renamed [key]*.pdf", "never_send_to_llm")
+        self._record("private.asice", "never_sync_to_onedrive", status="applied")
+        self._record("public.pdf", "normal")
+        captured_cmd: list[str] = []
+        captured_filters: list[str] = []
+
+        def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            captured_cmd.extend(cmd)
+            captured_filters.extend(Path(cmd[cmd.index("--exclude-from") + 1]).read_text(encoding="utf-8").splitlines())
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with (
+            patch.object(
+                sync.common,
+                "load_rules",
+                return_value={"never_sync_to_onedrive": [r"\.p12$"], "never_send_to_llm": [r"\.p12$", "password"]},
+            ),
+            patch.object(sync, "_log_path_for", return_value=self.root / "sync.log"),
+            patch.object(sync.subprocess, "run", side_effect=fake_run),
+        ):
+            result = sync.sync_target(self.config, "onedrive")
+        self.assertFalse(result.executed)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("--dry-run", captured_cmd)
+        self.assertIn("--ignore-case", captured_cmd)
+        self.assertIn(r"/renamed/renamed \[key\]\*.pdf", captured_filters)
+        self.assertIn("/renamed/private.asice/**", captured_filters)
+        self.assertIn("**.p12", captured_filters)
+        self.assertEqual(captured_filters.count("**.p12"), 1)
+        self.assertIn("**password**", captured_filters)
+        self.assertNotIn("/renamed/public.pdf", captured_filters)
+
+    def test_missing_database_and_invalid_destination_fail_closed(self) -> None:
+        self._record("bad\nname.pdf", "never_send_to_llm")
+        with self.assertRaises(sync.SyncSafetyError):
+            sync._protected_path_filters(self.config)
+        with self.assertRaises(sync.SyncSafetyError):
+            sync._protected_path_filters({**self.config, "db_path": "missing.db"})
+
+    @unittest.skipUnless(shutil.which("rclone"), "rclone is not installed")
+    def test_actual_rclone_filters_paths_and_directory_in_dry_run(self) -> None:
+        self._record("renamed [key]*.pdf", "never_send_to_llm")
+        self._record("private.asice", "never_sync_to_onedrive")
+        folder = self.root / "renamed"
+        folder.mkdir()
+        (folder / "renamed [key]*.pdf").write_text("private", encoding="utf-8")
+        (folder / "private.asice").mkdir()
+        (folder / "private.asice" / "inside.pdf").write_text("private", encoding="utf-8")
+        (folder / "public.pdf").write_text("public", encoding="utf-8")
+
+        with tempfile.TemporaryDirectory() as destination:
+
+            def run_local(target: str, cmd: list[str], execute: bool) -> sync.SyncResult:
+                listing = subprocess.run(
+                    ["rclone", "lsf", str(self.root), "-R", "--files-only", *cmd[cmd.index("--exclude-from"):]],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertIn("renamed/public.pdf", listing.stdout.splitlines())
+                self.assertNotIn("renamed/renamed [key]*.pdf", listing.stdout.splitlines())
+                self.assertNotIn("renamed/private.asice/inside.pdf", listing.stdout.splitlines())
+                cmd[3] = destination
+                completed = subprocess.run(cmd, capture_output=True, text=True, check=True)
+                return sync.SyncResult(target, execute, 0, None, self.root / "sync.log", completed.returncode)
+
+            with (
+                patch.object(sync.common, "load_rules", return_value={"never_sync_to_onedrive": []}),
+                patch.object(sync, "_run_sync_command", side_effect=run_local),
+            ):
+                result = sync.sync_target(self.config, "onedrive")
+        self.assertEqual(result.returncode, 0)
+        self.assertFalse(result.executed)
+
+    def test_nonzero_process_status_reaches_cli(self) -> None:
+        completed = subprocess.CompletedProcess(["rclone"], 9, stdout="", stderr="failed")
+        with (
+            patch.object(sync, "_log_path_for", return_value=self.root / "sync.log"),
+            patch.object(sync.subprocess, "run", return_value=completed),
+        ):
+            result = sync._run_sync_command("gdrive", ["rclone", "sync", "--dry-run"], False)
+        self.assertEqual(result.returncode, 9)
+        with patch.object(cli.sync_mod, "sync_all", return_value=[result]):
+            self.assertEqual(cli.cmd_sync(argparse.Namespace(target="gdrive", execute=False), self.config), 1)
+
+    def test_missing_rules_key_is_not_mislabeled_as_target_configuration(self) -> None:
+        with patch.object(sync.common, "load_rules", return_value={}):
+            with self.assertRaisesRegex(sync.SyncSafetyError, "rules.yaml.*never_sync_to_onedrive"):
+                sync.sync_target(self.config, "onedrive")
+
+    def test_invalid_security_rule_lists_fail_closed(self) -> None:
+        for rules in (
+            {"never_sync_to_onedrive": None},
+            {"never_sync_to_onedrive": [], "never_send_to_llm": None},
+            {"never_sync_to_onedrive": [42]},
+        ):
+            with self.subTest(rules=rules), patch.object(sync.common, "load_rules", return_value=rules):
+                with self.assertRaises(sync.SyncSafetyError):
+                    sync.sync_target(self.config, "onedrive")
+
+    def test_gdrive_dry_run_does_not_add_onedrive_filters(self) -> None:
+        config = {**self.config, "sync_targets": {"gdrive": {"rclone_remote": "remote", "target_root": "vault"}}}
+        result = sync.SyncResult("gdrive", False, 0, None, self.root / "sync.log", 0)
+        with patch.object(sync, "_run_sync_command", return_value=result) as run:
+            sync.sync_target(config, "gdrive")
+        cmd = run.call_args.args[1]
+        self.assertIn("--dry-run", cmd)
+        self.assertNotIn("--ignore-case", cmd)
+        self.assertNotIn("--exclude-from", cmd)
+
+
+if __name__ == "__main__":
+    unittest.main()

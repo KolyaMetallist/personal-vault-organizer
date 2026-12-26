@@ -61,11 +61,38 @@ sync_targets:
     user: "changeme"
     remote_path: "/volume1/Backups/PersonalVault_v1"
 
-# Optional DIAL batch classifier for the `needs_llm` tail from `vault plan`.
-# The API key is never stored here - it is read from the macOS Keychain via
-# `security find-generic-password -s DIAL_API_KEY -w`.
+# Optional AI provider configuration for `vault plan` and `vault content-review --recognize --dial`.
+# Use `dial_api:` (below) for DIAL, or `ai_api:` for any OpenAI-compatible API
+# (OpenAI, OpenRouter, LiteLLM, vLLM, Ollama, Gemini OpenAI endpoint, etc.).
+# Secrets are read from macOS Keychain (`keychain_service`) or an env var (`api_key_env`).
 dial_api:
   enabled: false
   base_url: "https://your-dial-proxy.example.com"
   model: "claude-haiku-5-5"
   keychain_service: "DIAL_API_KEY"
+
+# Generic alternative (takes precedence over `dial_api` when present):
+# ai_api:
+#   provider: "openai_compatible"   # or "dial"
+#   enabled: false
+#   base_url: "https://api.example.com"
+#   model: "gpt-4o-mini"
+#   api_key_env: "OPENAI_API_KEY"
+#   timeout_seconds: 120
+
+# Optional overrides for `vault content-review --recognize`.
+# recognition:
+#   tesseract_langs: "eng+rus+ukr+bul+ron+deu+fra"
+#   workers: 3
+#   agent_review_below: 0.75
+#   timeout_seconds: 120
+#   use_rapidocr: true
+#   dial_context: ""
+
+# Optional private mapping for `vault passport-review`: legacy scan folder names
+# -> canonical labels (Domestic_Passport_N / International_Passport_N, no year).
+# The issue year is appended after OCR/review. Keep real values only in
+# config.local.yaml, which is not committed.
+# passport_review:
+#   legacy_folders:
+#     OldPassportScans: "International_Passport_1"

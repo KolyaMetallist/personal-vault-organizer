@@ -19,7 +19,7 @@
 ## 2. The Living Taxonomy Principle (`taxonomy.yaml` v0.1 → evolution)
 
 The starting tree below is a **draft**, not a rigid schema. The hierarchy is stored in `config/taxonomy.yaml` and evolves through the cycle:
-*scan → recognition and clustering → proposed patch (`reports/taxonomy_diff.yaml`) → your confirmation → schema update.*
+*scan → recognition and clustering → proposed patch (`reports/plan/taxonomy_diff.yaml`) → your confirmation → schema update.*
 
 ### Base structure of `MyVault/` (00–99)
 
@@ -31,47 +31,73 @@ MyVault/
 ├── _META/                          # Internal files (SQLite vault.db, logs, configs)
 │
 ├── 01_IDENTITY_AND_PERSONAL/       # STATIC PERSONAL DOCUMENTS
-│   ├── 01_Passports_UA/            # Internal (InPass, NewInPass), international passports (2nd..5thPass, AusPass)
+│   ├── 01_Passports_UA/            # Domestic and international passports, one folder per passport with its issue year
 │   ├── 02_Bulgaria_EU/             # Blue Card, Bulgarian ID card, address registration, EGN/LNCh
-│   ├── 03_Civil_Registry/          # Birth certificate (birth), military ID (army), certificates (Criminal)
+│   │   ├── 01_Residence_and_Supporting_Documents/ # Residence and supporting documents
+│   │   ├── 02_Applications_and_Correspondence/    # Applications, responses and court correspondence
+│   │   ├── 03_Fees_and_Receipts/                  # Related fees, receipts and invoices
+│   │   └── 02_Temporary_Protection/               # Bulgarian TPS and the transition to Blue Card
+│   │       ├── 01_Documents/                     # Registration cards, status evidence and references
+│   │       └── 02_Correspondence/                # Applications, complaints, replies and case attachments
+│   ├── 03_Civil_Registry/          # Birth certificates, civil certificates and criminal record extracts
 │   ├── 04_Tax_IDs_and_Keys/        # Tax IDs (UA/BG), tax digital-signature keys (ENCRYPTED .dmg / 7z ONLY!)
-│   └── 05_Photos_for_Docs/         # Official photos for documents
+│   ├── 05_Photos_for_Docs/         # Official photos for documents
+│   ├── 06_Legal_Case_Files/        # Legal matters, separated by case
+│   ├── 07_Military_Records_UA/     # Military documents, applications and correspondence
+│   └── 08_Austria_EU/              # Austrian residence documents
+│       ├── 01_Residence_and_Address/       # Address registrations
+│       └── 02_Residence_Permits_and_RWR/   # Residence permits and RWR materials
 │
 ├── 02_FINANCE_AND_TAX/             # FINANCE, BANKS, TAXES
 │   ├── 01_Bank_Statements/         # Statements by year (Bank A, Bank B, UA banks)
 │   ├── 02_Salary_and_Income/       # Income certificates, payslips, invoices (from `bank`)
-│   ├── 03_Taxes_UA/                # Tax returns, sole-proprietor filings (FOP/SPD), correspondence with GUGNS (State Tax Service directorate), tax-residency certificates
-│   ├── 04_Taxes_BG/                # Bulgarian tax returns, NAP (Bulgarian National Revenue Agency)
+│   ├── 03_Taxes/                   # Country subfolders: 01_UA, 02_BG, 03_AT
 │   ├── 05_Insurance/               # Insurance policies (Insurer A, GreenCard, medical/auto)
-│   └── 06_Receipts_and_Invoices/   # Receipts, large purchases (Amazon, warranties)
+│   ├── 06_Receipts_and_Invoices/   # General receipts and separate Amazon documents
+│   ├── 07_Pension_and_Social/      # Pension and social records: 01_UA, 02_BG
+│   ├── 08_Bank_Account_Details/   # Bank account details
+│   ├── 09_Bank_Correspondence_and_Complaints/ # Bank correspondence and case folders
+│   ├── 10_Bank_Account_Documents/  # Account documents and transaction confirmations
+│   └── 11_Credit_History/          # Credit histories and registers: 01_UA, 02_BG
 │
 ├── 03_PROPERTY_AND_AUTO/           # REAL ESTATE AND TRANSPORT (split by property!)
 │   ├── 01_PropertyA/               # Apartment at "Property A" (Documents/property_a)
-│   │   ├── 01_Ownership_and_Docs/  # Contracts, technical passport, OSMD (homeowners' association)
+│   │   ├── 01_Ownership_and_Docs/  # Contracts, technical passport, ownership documents
 │   │   ├── 02_Renovation_and_Plan/ # Design plan, the design studio, diagrams, renovation photos (count as data!)
 │   │   ├── 03_Utilities_and_Gov/   # Utilities, KhTS (utility company), GUGNS, Ukrtelecom, requests
-│   │   └── 04_Messages_and_Logs/   # Correspondence and screenshots of applications
+│   │   ├── 04_Messages_and_Logs/   # Correspondence and screenshots of applications
+│   │   └── 05_OSMD/                # Homeowners' association documents and decisions
 │   ├── 02_PropertyB/               # Apartment at "Property B" (correspondence, utilities, complaints)
 │   ├── 03_Other_Property/          # Other property (ownership), land plots
 │   └── 04_Auto/                    # Car, inspections, GreenCard, fines
 │
 ├── 04_MEDICAL/                     # MEDICAL (by area)
-│   ├── 00_General_and_Checkups/    # General tests, vaccinations, COVID
+│   ├── 00_General_and_Checkups/    # General tests, checkups, certificates
 │   ├── 01_Knee_and_Legs/           # Knee (MRI, CT, reports)
 │   ├── 02_Arm_and_Shoulders/       # Arm
 │   ├── 03_Abdomen_and_GI/          # Abdomen, ultrasound, GI
 │   ├── 04_ENT_and_Nose/            # Nose, ENT, colds
 │   ├── 05_Dental/                  # Dental
-│   └── 06_Archive_DICOM_MRI_CT/    # Heavy raw MRI/CT archives
+│   ├── 06_Archive_DICOM_MRI_CT/    # Heavy raw MRI/CT archives
+│   ├── 07_Eyes_and_Vision/         # Ophthalmology, LASEK
+│   ├── 08_Urology_and_Andrology/   # Urology, andrology
+│   ├── 09_Thyroid_and_Endocrinology/ # Thyroid, endocrinology
+│   ├── 10_Neurology_and_Brain/     # Neurology, head MRI
+│   ├── 11_Vaccinations_and_COVID/  # Vaccinations, COVID certificates
+│   ├── 12_Sick_Leave_Certificates/ # Sick leave certificates
+│   ├── 13_Insurance_and_Claims/    # Health insurance: policies, USG claims, ARX Vienna 2023, Bulstrad
+│   └── 14_Genetics_and_DNA/        # DNA tests (23andMe, AncestryDNA) and related mail
 │
 ├── 05_FAMILY_AND_LEGACY/           # FAMILY, INHERITANCE, AND A DECEASED FAMILY MEMBER'S DOCUMENTS
 │   ├── 01_DeceasedFamilyMember/    # Structured branch for the deceased family member (from docs/DeceasedFamilyMember and death)
-│   │   ├── 00_Identity/            # Passports (nationalPass, internationalPass 2008/2017/2023), tax ID, TPS, Pension, covid, photoNsign
-│   │   ├── 01_Estate_and_Death/    # will_DeceasedFamilyMember, Inheritance_start, [registration number redacted], certificates (incl. marriageCert, deathCert_Spouse)
+│   │   ├── 00_Identity/            # Domestic and international passports, tax ID, TPS, Pension, covid, photoNsign
+│   │   ├── 01_Estate_and_Death/    # will_DeceasedFamilyMember, Inheritance_start and certificates
 │   │   ├── 02_Pension_PFU_Appeals/ # PFU_appeal (.asice!) [PFU = Pension Fund of Ukraine], burial assistance benefit, PFU_voluntary_review, displacement_status_cancellation
 │   │   ├── 03_Court_Case/          # Court case against the Pension Fund of Ukraine (PFU): KASU (Cassation Administrative Court of Ukraine) rulings (.html + .p7s!), statements of claim, responses/objections, appeal, zip archives
 │   │   ├── 04_Taxes_UA/            # Land/real-estate tax matters (GUGNS — regional State Tax Service directorate), Povtorna_zayava_DPS (repeat tax-service application), receipts
-│   │   └── 05_Bulgaria_Admin/      # Bulgarian certificates and translations (SRS, IAMN, Molba [application], Otgovor [response])
+│   │   ├── 05_Bulgaria_Admin/      # Bulgarian certificates and translations (SRS, IAMN, Molba [application], Otgovor [response])
+│   │   └── 07_Medical/             # The family member's medical documents
+│   ├── 02_Another_Family_Member/   # Documents of another family member
 │   ├── 02_FamilyMemberLaptop_Import/ # Future import from the deceased family member's laptop (after deduplication)
 │   └── 03_Emergency_Guide/         # Guide for family: where the originals, accounts, and contacts are (no plaintext passwords)
 │
@@ -81,7 +107,7 @@ MyVault/
 │   └── 03_Certificates/            # Databricks, AWS SkillBuilder, courses
 │
 ├── 07_TRAVEL_AND_RELOCATION/       # TRAVEL, VISAS, RELOCATION
-│   ├── 01_Visas_and_Border/        # Visum, border crossings, TPS
+│   ├── 01_Visas_and_Border/        # Visas, consular applications and evidence of border crossings
 │   └── 02_Trip_Lists_and_Bookings/ # Packing lists (exported from Google Drive), tickets, bookings
 │
 ├── 08_HISTORICAL_LABS_AND_ARCHIVE/ # HISTORICAL DATA (10+ years)
@@ -92,6 +118,10 @@ MyVault/
 └── 99_QUARANTINE_AND_REVIEW/       # Disputed files, "blind" names (42563.pdf, mpdf.pdf) needing review
 ```
 
+Use country subfolders only when the country is supported by evidence; Austria
+uses the ISO code `AT`. Ambiguous documents remain for review, and signed bundles
+must not be split or renamed.
+
 ---
 
 ## 3. File Naming, Signature Protection, and Date Preservation
@@ -100,12 +130,12 @@ MyVault/
    `YYYY-MM-DD__Category__ShortDescription.ext`
    *(Date priority: date from the text → date from the old file name → `birthtime`/`mtime`.)*
 2. **`File Bundling` rule (HARD):**
-   * Digital signatures — **`.p7s` + base file** (e.g., `KASU ...ruling.html` and `.html.p7s`), **`.asice`** containers (including already-unpacked macOS folders, `PFU_appeal*.pdf.asice`) — **move only as a whole unit; never split, and NEVER rename**. The meaning is captured in the parent folder's name and in `README.md`.
+   * Digital signatures — **`.p7s` + base file** (e.g., `KASU ...ruling.html` and `.html.p7s`), **`.asice`** containers (including already-unpacked macOS folders, `PFU_appeal*.pdf.asice`) — **move only as a whole unit; never split, and NEVER rename automatically** (renaming is possible only through a reviewed `signed-apply` with an explicit `suggested_file_name`, keeping the `.pdf.asice`/`.pdf.p7s` extension chain and the pair's shared base name). The meaning is captured in the parent folder's name and in `README.md`.
    * **`.docx` + `.pdf`** pairs and **original + `_compressed`** are kept together as a linked set.
 3. **Preserving macOS metadata:**
    * When copying/cloning on macOS, always preserve `birthtime` (creation date) and `mtime` (modification date), so that files from 2012 don't turn into files "created today."
 4. **Filtering out regular media:**
-   * Ordinary photos/videos (`IMG_*.HEIC`, `IMG_*.JPG`, `*.MOV`, `*.MP4` from `Downloads`/`Documents`) are **not moved** into `MyVault`; instead they are written to `reports/excluded_media_report.csv` for a future photo-archive project.
+   * Ordinary photos/videos (`IMG_*.HEIC`, `IMG_*.JPG`, `*.MOV`, `*.MP4` from `Downloads`/`Documents`) are **not moved** into `MyVault`; instead they are written to `reports/plan/excluded_media_report.csv` for a future photo-archive project.
    * **Exceptions (kept):** document scans, screenshots of applications/correspondence, renovation photos from `property_a/`, technical diagrams and schematics from `LABS/`.
 
 ---
@@ -121,7 +151,7 @@ MyVault/
 We use the **Script-First, LLM-Second** approach:
 
 * **80% of the work** is done by free, deterministic Python code (the `./bin/vault` CLI): traversal, SHA-256, `File Bundling`, `rules.yaml` rules, APFS cloning, `disk_space_guard`.
-* **20% of the intelligent work** is distributed across 4 narrow agents (`agents/*.md`), which **perform no file operations** (`cp`/`mv`/`rm`):
+* **20% of the intelligent work** is distributed across 4 narrow agents (`.agents/agents/*.md`), which **perform no file operations** (`cp`/`mv`/`rm`):
   1. `taxonomy-architect` — proposes `taxonomy_diff.yaml` (from statistics, not from reading thousands of files).
   2. `doc-classifier` — strict JSON only, for the `needs_llm` tail (files like `42563.pdf`, `mpdf.pdf`). Can run on cheap DIAL models (`claude-haiku-5-5`, `gemini-3.5-flash-lite`, `DeepSeek-V4.1-Flash-1017`).
   3. `safety-reviewer` — read-only audit of the migration plan: integrity of `.p7s`/`.asice`, protection of secrets (`never_sync_to_onedrive` / `never_send_to_llm`), clarity for an outsider.

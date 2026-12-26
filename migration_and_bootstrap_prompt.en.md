@@ -20,13 +20,13 @@
 
 * **Option A (via CLI / double-click):** run `scripts/shortcuts/01_scan_and_dry_run.command`.
 * **Option B (via skill):** run `/vault-scan` in the harness.
-* Review `reports/migration_plan.csv`, `reports/taxonomy_diff.yaml` (suggestions for splitting `DeceasedFamilyMember/death`, breaking out `PropertyB`, etc.), and `reports/excluded_media_report.csv`.
-* For the `reports/needs_llm.json` tail (files like `42563.pdf`, `mpdf.pdf`), run the `doc-classifier` agent. Before laying out files for real, run **`safety-reviewer`**.
+* Review `reports/plan/migration_plan.csv`, `reports/plan/taxonomy_diff.yaml` (suggestions for splitting `DeceasedFamilyMember/death`, breaking out `PropertyB`, etc.), and `reports/plan/excluded_media_report.csv`.
+* For the `reports/plan/needs_llm.json` tail (files like `42563.pdf`, `mpdf.pdf`), run the `doc-classifier` agent. Before laying out files for real, run **`safety-reviewer`**.
 
 ### Step 2b. Read-Only Audit of the Old Google Drive (`gdrive-audit`)
 
 * Run **`scripts/shortcuts/01b_gdrive_audit.command`** (strictly after the local scan, so that `vault.db` already has the `md5` of every local file).
-* Review `reports/gdrive_audit.csv` and the HTML report with its 4 buckets (`EXACT_DUP_LOCAL`, `BINARY_UNIQUE_IN_DRIVE`, `GOOGLE_NATIVE_UNIQUE`, `NAME_COLLISION_DIFF_HASH`).
+* Review `reports/audit/gdrive_audit.csv` and the HTML report with its 4 buckets (`EXACT_DUP_LOCAL`, `BINARY_UNIQUE_IN_DRIVE`, `GOOGLE_NATIVE_UNIQUE`, `NAME_COLLISION_DIFF_HASH`).
 * Unique binary files and Google Docs/Sheets exports (e.g., travel packing lists) get downloaded to `00_Inbox_Staging/from_gdrive_legacy/` and enter the triage plan via `intake`. The old Google Drive itself remains untouched throughout.
 
 ### Step 3. Apply, Catalog, and Isolated Synchronization
@@ -60,15 +60,13 @@ Your task is to create the entire project scaffold strictly per the v1.2 specifi
    and the executable, parameterless wrappers `scripts/shortcuts/00..04_*.command`, including
    `01b_gdrive_audit.command` (`set -euo pipefail`, `cd "$(dirname "$0")/../.."`, an interactive
    confirmation for `apply`).
-2. Create the configs: `config/taxonomy.yaml`, `config/rules.yaml` (accounting for the real
-   folders and patterns: `ownership`, `bc`, `auto`, `DeceasedFamilyMember`, `death`, `court_case`,
-   `PFU_appeal`, `GUGNS`, `property_a`, `property_b`, `bank_a`, `bank_b`, `LABS`, `chgk`, as
-   well as the `never_send_to_llm` and `never_sync_to_onedrive` lists), `config/media_filter.yaml`,
-   `config/config.local.example.yaml` (and add `config/config.local.yaml` to `.gitignore`).
-3. Create canonical descriptions of the 4 narrow agents in `agents/*.md` (`taxonomy-architect`,
+2. Create generic example configs for the taxonomy, classification rules, media filters, and
+   local settings. Keep machine-specific paths and personal data in ignored local config files.
+3. Create canonical descriptions of the 4 narrow agents in `.agents/agents/*.md` (`taxonomy-architect`,
    `doc-classifier`, `safety-reviewer`, `catalog-curator`), plus thin adapters in `.claude/agents/`,
-   `.github/agents/`, `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, and skills in
-   `skills/` (calling `./bin/vault`). Do not delegate file operations to the agents!
+   `.github/agents/`, `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, and canonical
+   skills in `.agents/skills/<name>/SKILL.md` (calling `./bin/vault`). Do not delegate file
+   operations to the agents!
 4. Implement Python modules in `scripts/core/` (maximum use of the Python standard library):
    - Dual hashing in SQLite (`sha256` and `md5` — for cross-checking against the Google Drive
      API's `md5Checksum` without downloading duplicates).
@@ -85,8 +83,8 @@ Your task is to create the entire project scaffold strictly per the v1.2 specifi
      with `birthtime`/`mtime` preservation and SHA-256 verification.
    - Isolation of the Google Drive sync root (`sync --target gdrive` writes strictly into
      `My Drive/PersonalVault_v1/`, without touching the old snapshot).
-   - Generation of `reports/taxonomy_diff.yaml`, `reports/gdrive_audit.csv`, and
-     `reports/needs_llm.json` (filtered for `never_send_to_llm`).
+   - Generation of `reports/plan/taxonomy_diff.yaml`, `reports/audit/gdrive_audit.csv`, and
+     `reports/plan/needs_llm.json` (filtered for `never_send_to_llm`).
    - An optional call to the DIAL API (key only from the macOS Keychain, `DIAL_API_KEY`).
    - Generation of `README.md` in every folder and a fully self-contained `00_CATALOG_INDEX.html`
      (a single file, no CDN) with a tree view, live search, and tooltips.

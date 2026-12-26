@@ -4,6 +4,7 @@
 # documents, diagrams, and repair photos that belong in MyVault. Loaded by
 # `common.load_media_filter`. `keep_exceptions` is meant to be checked first
 # and to override an otherwise-matching `regular_media` classification.
+
 # Exact OS/Finder/Explorer metadata file names with no personal content,
 # matched by exact file_name equality regardless of which folder they sit
 # in. Checked before every other rule in classify_file, so none of these can
@@ -18,6 +19,55 @@ system_junk_filenames:
   - '.TemporaryItems'
   - '.apdisk'
   - '.localized'
+
+# Same intent as the exact list above, for junk whose name varies per
+# document: an Office lock file is named after whatever was open at the time
+# ('~$Шаблон.docx'), so it can only be matched as a pattern. These are
+# editor/viewer bookkeeping, never the document itself - the real file sits
+# next to them and is planned on its own.
+system_junk_filename_patterns:
+  - '^~\$'
+  - '^Backup of '
+  - '^\.picasa'
+
+# Whole directory trees that are not personal data at all - unpacked
+# software, cloned repositories, downloaded themes. Matched against the full
+# source path, so every file beneath them is excluded in one go instead of
+# being classified, counted, and reviewed one by one.
+system_junk_path_patterns:
+  - '/\.picasaoriginals/'
+  - '/mbadolato-iTerm2-Color-Schemes'
+
+# Extensions that are documents by nature and must never be dropped as bulk
+# media, whichever regular_media rule would otherwise match them. Without
+# this, the broad 'Downloads' path rule below swept up bank statements, visa
+# confirmations, and lab results. Junk still wins: these are checked after
+# the system_junk rules above, so a '.md' inside a cloned repo stays excluded.
+document_extensions:
+  - '.pdf'
+  - '.doc'
+  - '.docx'
+  - '.xls'
+  - '.xlsx'
+  - '.ppt'
+  - '.pptx'
+  - '.rtf'
+  - '.odt'
+  - '.ods'
+  - '.txt'
+  - '.md'
+  - '.csv'
+  - '.eml'
+  - '.msg'
+  - '.p7s'
+  - '.asice'
+  - '.p12'
+  - '.pfx'
+  - '.jks'
+  - '.keystore'
+  - '.key'
+  - '.pem'
+  - '.kdbx'
 
 regular_media_extensions:
   - '.heic'
@@ -54,8 +104,16 @@ keep_exceptions:
     - '/covid/'
     - '/receipts/'
     - '/tax/'
+    - '/photo/'
   filename_patterns:
     - 'scan'
     - 'скан'
     - 'screenshot'
     - 'снимок'
+    # Identity photos are camera-format files that are documents in substance:
+    # a passport or visa photo is the thing itself, not a snapshot of a day.
+    - 'passport'
+    - 'паспорт'
+    - 'visa'
+    - 'виза'
+    - 'віза'

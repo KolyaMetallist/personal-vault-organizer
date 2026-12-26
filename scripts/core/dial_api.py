@@ -1,20 +1,17 @@
-"""Optional DIAL batch classifier for the `needs_llm` tail from `vault plan`.
+"""Optional AI batch classifier for the `needs_llm` tail from `vault plan`.
 
-The request shape built here is a reasonable best-effort guess at an OpenAI-compatible chat
-completions API, since the exact DIAL deployment details are not available in this
-environment, and the feature stays disabled by default in `config.local.yaml`.
+Delegates HTTP transport, authentication, and retries to `scripts.core.ai_provider`,
+so the same entry point works with DIAL (`dial_api:`) or any OpenAI-compatible
+provider (`ai_api:`).
 """
 
 from __future__ import annotations
 
 import json
-import urllib.error
-import urllib.request
 
-from scripts.core import common
+from scripts.core import ai_provider
 
-_DEFAULT_KEYCHAIN_SERVICE = "DIAL_API_KEY"
-_API_VERSION = "2024-02-01"
+_DEFAULT_KEYCHAIN_SERVICE = ai_provider._DEFAULT_DIAL_KEYCHAIN_SERVICE
 _REQUEST_TIMEOUT_SECONDS = 60
 
 _RESPONSE_ITEM_FIELDS = (
@@ -31,21 +28,15 @@ class DialApiError(Exception):
 
 
 def is_enabled(config: dict) -> bool:
-    """Check whether the optional DIAL batch classifier is turned on.
+    """Check whether the optional AI batch classifier is turned on.
 
     Args:
         config: Parsed `config.local.yaml` mapping.
 
     Returns:
-        True if `dial_api.enabled` is set. False for a missing `dial_api`
-        section, or one that is `None` or not a mapping (for example a bare
-        `dial_api:` key left with no body in `config.local.yaml`), rather than
-        raising.
+        True if `ai_api.enabled` or `dial_api.enabled` is set.
     """
-    dial_config = config.get("dial_api")
-    if not isinstance(dial_config, dict):
-        return False
-    return bool(dial_config.get("enabled", False))
+    return ai_provider.is_enabled(config)
 
 
 def _build_prompt(items: list[dict], max_chars: int) -> str:
@@ -80,14 +71,14 @@ def _build_prompt(items: list[dict], max_chars: int) -> str:
 
 
 def classify_needs_llm_batch(items: list[dict], config: dict, max_chars: int = 1000) -> list[dict]:
-    """Classify a batch of `needs_llm` files in a single DIAL chat-completions request.
+    """Classify a batch of `needs_llm` files in a single chat-completions request.
 
     Args:
         items: Items to classify. Each has at least `id`, `source_path`, and
             `file_name`, and may carry `text_excerpt`. Callers must have
             already excluded every `never_send_to_llm` item before this is
             called.
-        config: Parsed `config.local.yaml` mapping; read from `config["dial_api"]`.
+        config: Parsed `config.local.yaml` mapping (`ai_api` or legacy `dial_api`).
         max_chars: Maximum number of `text_excerpt` characters sent per item.
 
     Returns:
@@ -96,51 +87,25 @@ def classify_needs_llm_batch(items: list[dict], config: dict, max_chars: int = 1
         `rationale`. A malformed individual item is silently skipped.
 
     Raises:
-        DialApiError: If the Keychain has no API key, `dial_api.base_url` or
-            `dial_api.model` is missing or empty in `config`, the request
-            fails at the network or HTTP-status level, or the top-level
-            response body is not parsable JSON.
+        DialApiError: If credentials/endpoint are missing, the request fails, or
+            the top-level response body is not a parsable JSON array.
     """
     if not items:
         return []
 
-    dial_config = config.get("dial_api")
-    if not isinstance(dial_config, dict):
-        dial_config = {}
-    keychain_service = dial_config.get("keychain_service") or _DEFAULT_KEYCHAIN_SERVICE
-    api_key = common.read_keychain_secret(keychain_service)
-    if not api_key:
-        raise DialApiError("No DIAL API key was found in the macOS Keychain.")
-
-    base_url = dial_config.get("base_url")
-    model = dial_config.get("model")
-    if not base_url or not model:
-        raise DialApiError("DIAL API config is missing a non-empty 'base_url' or 'model' value.")
-    base_url = base_url.rstrip("/")
-    url = f"{base_url}/openai/deployments/{model}/chat/completions?api-version={_API_VERSION}"
-    request_body = json.dumps(
-        {"model": model, "messages": [{"role": "user", "content": _build_prompt(items, max_chars)}]}
-    ).encode("utf-8")
-    request = urllib.request.Request(
-        url,
-        data=request_body,
-        method="POST",
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
-    )
+    provider = ai_provider.resolve_provider(config, timeout_override=_REQUEST_TIMEOUT_SECONDS)
+    try:
+        content = provider.chat_completion(
+            [{"role": "user", "content": _build_prompt(items, max_chars)}],
+            temperature=0.0,
+            retry_delays=(),
+        )
+    except ai_provider.AIProviderError as exc:
+        raise DialApiError(str(exc)) from None
 
     try:
-        with urllib.request.urlopen(request, timeout=_REQUEST_TIMEOUT_SECONDS) as response:
-            raw_body = response.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        raise DialApiError(f"DIAL API returned HTTP {exc.code}.") from None
-    except urllib.error.URLError as exc:
-        raise DialApiError(f"DIAL API request failed: {exc.reason}.") from None
-
-    try:
-        completion = json.loads(raw_body)
-        content = completion["choices"][0]["message"]["content"]
         suggestions = json.loads(content)
-    except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
+    except (TypeError, json.JSONDecodeError) as exc:
         raise DialApiError(f"DIAL API response was not parsable: {exc}.") from None
     if not isinstance(suggestions, list):
         raise DialApiError("DIAL API response did not contain a top-level JSON array.")

@@ -14,6 +14,8 @@
 # across the list); a rule that needs two terms together (e.g. "propertya AND
 # renovation") encodes that as a single lookahead pattern instead, since
 # `match_any_pattern` itself only OR's entries.
+# Set `override_learned_route: true` only for precise rules that must take
+# precedence over a destination learned from prior manual moves.
 #
 # One deliberate reorder vs. a naive topic grouping: `taxes_ua` (generic
 # business/tax terms) is placed after every `deceased_family_member_*`
@@ -31,18 +33,209 @@
 # (e.g. "НАП" inside "направление", a medical-referral filename) while still
 # matching "НАП_declaration_2023" or "BankA2023statement".
 categories:
+  - id: account_recovery_codes
+    patterns:
+      - '(?:^|/)github-recovery-codes(?:-\d+)?\.txt$'
+    target_rel_path: '01_IDENTITY_AND_PERSONAL/05_Account_Recovery_Codes'
+    media_class: document
+    security_flag: never_send_to_llm
+
+  - id: bulgaria_temporary_protection_correspondence
+    patterns:
+      - '(?:^|/)(?=[^/]*(?:Bulgarian?[\s_-]*(?:TPS|Temporary[\s_]+Protection)|Временна[\s_]+закрила))(?=[^/]*(?:Application|Correspondence|Жалба|Молба|Отговор|Заявление|Писмо))[^/]+\.(?:pdf|docx?)$'
+    target_rel_path: '01_IDENTITY_AND_PERSONAL/02_Bulgaria_EU/02_Temporary_Protection/02_Correspondence'
+    media_class: document
+
+  - id: bulgaria_temporary_protection_documents
+    patterns:
+      - '(?:^|/)(?:RoTPS\.pdf|BulgarianTPS\d*\.(?:pdf|jpe?g))$'
+      - '(?:^|/)docs/tps/handbook-annex-22_en\.pdf$'
+      - '(?:^|/)(?=[^/]*(?:Bulgarian?[\s_-]*(?:TPS|Temporary[\s_]+Protection)|Временна[\s_]+закрила))(?=[^/]*(?:Registration[\s_]+Card|Resolution|Certificate|Annex))[^/]+\.(?:pdf|docx?|jpe?g|heic|png)$'
+    target_rel_path: '01_IDENTITY_AND_PERSONAL/02_Bulgaria_EU/02_Temporary_Protection/01_Documents'
+    media_class: document
+
+  - id: bg_sofia_rental_dossier
+    patterns:
+      - '(?=.*(?:Sofia|София))(?=.*(?:rental|lease|addressRegistration|addressConfirmation|parking[\s_]+space|паркомясто|наем|адрес))'
+    target_rel_path: '03_PROPERTY_AND_AUTO/03_Other_Property/01_BG_Sofia_Rental'
+    media_class: document
+
+  - id: Example_Bank_B_statements
+    patterns:
+      - '(?<![^\W\d_])Example_Bank_B(?![^\W\d_])'
+    target_rel_path: '02_FINANCE_AND_TAX/01_Bank_Statements/07_Example_Bank_B'
+    media_class: document
+
+  - id: employer_leave_requests
+    patterns:
+      - '(?=.*employer)(?=.*(?:leave|отпуск))'
+    target_rel_path: '06_WORK_AND_EDUCATION/02_Employer_and_Career/06_Leave_Requests'
+    media_class: document
+
+  - id: employer_employee_data_notice
+    patterns:
+      - 'Протокол обробки даних працівника\.txt'
+    target_rel_path: '06_WORK_AND_EDUCATION/02_Employer_and_Career'
+    media_class: document
+    security_flag: never_send_to_llm
+
+  - id: employer_business_travel
+    patterns:
+      - '(?=.*employer)(?=.*(?:travel|trip|командиров))'
+    target_rel_path: '06_WORK_AND_EDUCATION/02_Employer_and_Career/07_Business_Travel'
+    media_class: document
+
+  - id: ukraine_pension_exports
+    patterns:
+      - '(?:^|/)(?:docs/bc(?:/pension)?|Documents/bank/medical)/\d{10,}_\d{12}_(?:ok5|ok7|insurwrkex|dodatok06|info_tk01|vytyag)\.pdf$'
+    target_rel_path: '02_FINANCE_AND_TAX/07_Pension_and_Social/01_UA'
+    media_class: document
+    override_learned_route: true
+
+  - id: bulgaria_pension_application
+    patterns:
+      - '(?:^|/)docs/bc/pension/[^/]*Prilo(?:j|zh)enie19[^/]*\.pdf$'
+    target_rel_path: '02_FINANCE_AND_TAX/07_Pension_and_Social/02_BG'
+    media_class: document
+    override_learned_route: true
+
+  - id: ukrainian_credit_reports
+    patterns:
+      - '(?:^|/)Documents/bank/credit_bureau20\d{2}_(?:history|score|scrore)\.pdf$'
+      - '(?:^|/)Documents/bank/credit_(?:history|score)_\d{10}_\d{8}\.pdf$'
+      - '(?:^|/)Documents/bank/report_cr_\d{10}(?:_\d{8})?\.pdf$'
+      - '(?:^|/)Documents/bank/кредитное_бюро довідка(?: copy)?\.pdf$'
+    target_rel_path: '02_FINANCE_AND_TAX/11_Credit_History/01_UA'
+    media_class: document
+    override_learned_route: true
+
+  - id: bulgarian_credit_register
+    patterns:
+      - '(?:^|/)Documents/bank/example_credit_register\.pdf$'
+    target_rel_path: '02_FINANCE_AND_TAX/11_Credit_History/02_BG'
+    media_class: document
+    override_learned_route: true
+
+  - id: bank_account_details_iban_report
+    patterns:
+      - '(?:^|/)Downloads/(?:\d{8}_)?IBAN_Report_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}_1\.pdf$'
+    target_rel_path: '02_FINANCE_AND_TAX/08_Bank_Account_Details'
+    media_class: document
+    override_learned_route: true
+
+  - id: Example_Bank_A_account_statements
+    patterns:
+      - '(?:^|/)Documents/bank/Example_Bank_A/(?:account-statement_[^/]+|statement_of_fees)\.pdf$'
+    target_rel_path: '02_FINANCE_AND_TAX/01_Bank_Statements/01_Example_Bank_A'
+    media_class: document
+    override_learned_route: true
+
+  - id: example_bank_g_account_statements
+    patterns:
+      - '(?=[^/]*(?:Example_Bank_G|Примерный_банк))(?=[^/]*(?:statement|извлечение))[^/]+\.pdf$'
+      - '(?:^|/)Documents/bank/Example_Bank_G/BG\d{2}[A-Z]{4}[A-Z0-9]+\s*-\s*\d{2}\.\d{2}\.\d{4}\s*-\s*\d{2}\.\d{2}\.\d{4}\.pdf$'
+    target_rel_path: '02_FINANCE_AND_TAX/01_Bank_Statements/02_example_bank_g'
+    media_class: document
+    override_learned_route: true
+
+  - id: Example_Payment_Provider_account_statements
+    patterns:
+      - '(?:^|/)Downloads/Example_Payment_Provider[ _-]*Statement[^/]*\.pdf(?:\.pdf)?$'
+    target_rel_path: '02_FINANCE_AND_TAX/01_Bank_Statements/03_Example_Payment_Provider'
+    media_class: document
+    override_learned_route: true
+
+  - id: Example_Bank_E_complaints
+    patterns:
+      - '(?=.*TBI)(?=.*(?:complaint|жалоба|жалба))'
+    target_rel_path: '02_FINANCE_AND_TAX/09_Bank_Correspondence_and_Complaints/06_Example_Bank_E'
+    media_class: document
+
+  - id: Example_Bank_A_account_confirmations
+    patterns:
+      - '(?:^|/)Documents/bank/Example_Bank_A/(?:card_confirmation|transaction-confirmation-report_[a-z]{2}-[a-z]{2}_[a-f0-9]{6})\.pdf$'
+    target_rel_path: '02_FINANCE_AND_TAX/10_Bank_Account_Documents/01_Example_Bank_A'
+    media_class: document
+    override_learned_route: true
+
+  - id: austrian_bank_account_documents
+    patterns:
+      - '(?=.*Example_Bank_F)(?=.*(?:austria|österreich))(?=.*(?:Kontovertrag|KontoBasis|Preisblatt|account[\s_]+agreement))'
+    target_rel_path: '02_FINANCE_AND_TAX/10_Bank_Account_Documents/06_Example_Bank_F_AT'
+    media_class: document
+    override_learned_route: true
+
+  - id: austria_address_registration
+    patterns:
+      - '(?:^|/)docs/austria/[^/]*(?:Meldezettel|Abmeldung)[^/]*\.pdf$'
+    target_rel_path: '01_IDENTITY_AND_PERSONAL/08_Austria_EU/01_Residence_and_Address'
+    media_class: document
+    override_learned_route: true
+
+  - id: bulgarian_vignette_receipts
+    patterns:
+      - '(?=.*(?:vignette|винетка))(?=.*(?:receipt|квитанция|разписка))'
+    target_rel_path: '03_PROPERTY_AND_AUTO/04_Auto'
+    media_class: document
+
+  - id: amazon_purchase_documents
+    patterns:
+      - '(?:^|/)(?:Documents/other|Downloads|docs/receipts)/(?=[^/]*amazon)(?=[^/]*(?:invoice|receipt|order|return))[^/]+\.pdf$'
+    target_rel_path: '02_FINANCE_AND_TAX/06_Receipts_and_Invoices/02_Amazon'
+    media_class: document
+    override_learned_route: true
+
   - id: passports_ua
     patterns:
-      - 'InPass'
-      - 'NewInPass'
-      - '2ndPass'
-      - '3rdPass'
-      - '4thPass'
-      - '5thPass'
-      - 'AusPass'
+      - 'passport'
+      - 'паспорт'
     target_rel_path: '01_IDENTITY_AND_PERSONAL/01_Passports_UA'
     media_class: document
 
+  - id: military_registration_document
+    patterns:
+      - '(?:^|/)docs/(?:army|bc)/Ві(?:й|и\u0306)ськово[ _-]обліков(?:ий|ии\u0306)[ _-]документ(?:-2)?\.pdf$'
+    target_rel_path: '01_IDENTITY_AND_PERSONAL/07_Military_Records_UA/01_Records_and_Certificates'
+    media_class: document
+    override_learned_route: true
+
+  - id: military_source_folder
+    patterns:
+      - '(?:^|/)docs/army/'
+    target_rel_path: '01_IDENTITY_AND_PERSONAL/07_Military_Records_UA'
+    media_class: document
+
+  # Exact names in the direct Blue Card source folder only; subfolders and
+  # ambiguous names continue through the existing rules or content review.
+  - id: bulgaria_dossier_receipts
+    patterns:
+      - '(?:^|/)docs/bc/(?:\d{4}-\d{2}-\d{2}[_ -])?(?:AmbassyReceipt|EmbassyReceipt|BcIssueReceipt|GovBCFeeReceipt|transferReceiptCourtAppeal|Blue[ _-]?Card[ _-]?Fee[ _-]?Receipt)\.pdf$'
+    target_rel_path: '01_IDENTITY_AND_PERSONAL/02_Bulgaria_EU/01_Blue_Card/05_Fees_and_Receipts'
+    media_class: document
+    override_learned_route: true
+
+  - id: bulgaria_dossier_correspondence
+    patterns:
+      - '(?:^|/)docs/bc/(?:\d{4}-\d{2}-\d{2}[_ -])?(?:Молба(?:_signed)?|Възражение_Миграция(?:[_ -]\d{8})?|Разпореждане|Решение[ _-]МС)\.(?:docx|pdf)$'
+    target_rel_path: '01_IDENTITY_AND_PERSONAL/02_Bulgaria_EU/01_Blue_Card/04_Correspondence'
+    media_class: document
+    override_learned_route: true
+
+  - id: bulgaria_dossier_documents
+    patterns:
+      - '(?:^|/)docs/bc/(?:\d{4}-\d{2}-\d{2}[_ -])?(?:BGVisaD\.pdf|VisaDForm\.docx)$'
+    target_rel_path: '01_IDENTITY_AND_PERSONAL/02_Bulgaria_EU/01_Blue_Card/02_Visa_D'
+    media_class: document
+    override_learned_route: true
+
+  - id: bulgaria_blue_card_issued
+    patterns:
+      - '(?:^|/)docs/bc/(?:\d{4}-\d{2}-\d{2}[_ -])?Blue[ _-]?Card[ _-]?(?:Front|Back)\.(?:heic|jpe?g|png|pdf)$'
+    target_rel_path: '01_IDENTITY_AND_PERSONAL/02_Bulgaria_EU/01_Blue_Card/03_Issued_Card'
+    media_class: document
+    override_learned_route: true
+
+  # Keep the general match at the parent for ambiguous filenames.
   - id: bulgaria_eu_identity
     patterns:
       - 'Blue\s*Card'
@@ -57,6 +250,7 @@ categories:
       - '(?<![^\W\d_])birth'
       - '(?<![^\W\d_])army(?![^\W\d_])'
       - 'Criminal'
+      - 'несудимост[іи]|відсутність[\s_]+судимості'
     target_rel_path: '01_IDENTITY_AND_PERSONAL/03_Civil_Registry'
     media_class: document
 
@@ -65,9 +259,17 @@ categories:
       - '(?<![^\W\d_])ИНН(?![^\W\d_])'
       - '(?<![^\W\d_])ЭЦП(?![^\W\d_])'
       - '(?<![^\W\d_])КЭП(?![^\W\d_])'
+      - 'EU-.*\.cer$'
     target_rel_path: '01_IDENTITY_AND_PERSONAL/04_Tax_IDs_and_Keys'
     media_class: document
     security_flag: never_sync_to_onedrive
+
+  - id: digital_asset_account_docs
+    patterns:
+      - 'bybit_(?:form|questionnaire)'
+    target_rel_path: '02_FINANCE_AND_TAX/10_Bank_Account_Documents/05_Digital_Asset_Platforms'
+    media_class: document
+    security_flag: never_send_to_llm
 
   - id: bank_statements
     patterns:
@@ -85,7 +287,13 @@ categories:
   - id: taxes_bg
     patterns:
       - '(?<![^\W\d_])НАП(?![^\W\d_])'
-    target_rel_path: '02_FINANCE_AND_TAX/04_Taxes_BG'
+    target_rel_path: '02_FINANCE_AND_TAX/03_Taxes/02_BG'
+    media_class: document
+
+  - id: bulstrad_travel_insurance
+    patterns:
+      - 'Bulstrad'
+    target_rel_path: '02_FINANCE_AND_TAX/05_Insurance/02_BG'
     media_class: document
 
   - id: insurance
@@ -100,6 +308,13 @@ categories:
       - 'Amazon'
     target_rel_path: '02_FINANCE_AND_TAX/06_Receipts_and_Invoices'
     media_class: document
+
+  - id: propertya_osbb
+    patterns:
+      - '(?=.*propertya)(?=.*(?<![^\W\d_])(?:осбб|осмд)(?![^\W\d_]))'
+    target_rel_path: '03_PROPERTY_AND_AUTO/01_PropertyA/05_OSMD'
+    media_class: document
+    override_learned_route: true
 
   - id: propertya_renovation
     patterns:
@@ -184,7 +399,7 @@ categories:
       - '(?<![^\W\d_])ФОП(?![^\W\d_])'
       - '(?<![^\W\d_])СПД(?![^\W\d_])'
       - 'ГУГНС'
-    target_rel_path: '02_FINANCE_AND_TAX/03_Taxes_UA'
+    target_rel_path: '02_FINANCE_AND_TAX/03_Taxes/01_UA'
     media_class: document
 
   - id: education
@@ -209,7 +424,7 @@ categories:
   - id: visas_and_border
     patterns:
       - 'Visum'
-      - '(?<![^\W\d_])TPS(?![^\W\d_])'
+      - '(?:^|/)[^/]*US[\s_]+Visa[\s_]+(?:Application[\s_]+Photo|\(digital format\))\.(?:jpe?g|png)$'
     target_rel_path: '07_TRAVEL_AND_RELOCATION/01_Visas_and_Border'
     media_class: document
 
@@ -253,6 +468,10 @@ never_send_to_llm:
   - 'КЭП'
   - '\.p12$'
   - '\.pfx$'
+  - 'Wiederherstellungscode'
+  - 'Key-.*\.dat$'
+  - 'EU-.*\.cer$'
+  - 'bybit_(?:form|questionnaire)'
 
 never_sync_to_onedrive:
   - '01_IDENTITY_AND_PERSONAL/04_Tax_IDs_and_Keys'
@@ -263,3 +482,7 @@ never_sync_to_onedrive:
   - 'КЭП'
   - '\.p12$'
   - '\.pfx$'
+  - 'Wiederherstellungscode'
+  - 'Key-.*\.dat$'
+  - 'EU-.*\.cer$'
+  - 'bybit_(?:form|questionnaire)'

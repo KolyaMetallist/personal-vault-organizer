@@ -299,8 +299,8 @@ def write_gdrive_audit_reports(classified: ClassifiedEntries, _config: dict) -> 
     Returns:
         A `(report_csv_path, report_html_path)` tuple.
     """
-    csv_path = common.get_repo_root() / "reports" / "gdrive_audit.csv"
-    html_path = common.get_repo_root() / "reports" / "gdrive_audit.html"
+    csv_path = common.report_path("audit", "gdrive_audit.csv")
+    html_path = common.report_path("audit", "gdrive_audit.html")
     common.ensure_parent_dir(csv_path)
     common.ensure_parent_dir(html_path)
 

@@ -69,6 +69,25 @@ def get_repo_root() -> Path:
     return Path(__file__).resolve().parent.parent.parent
 
 
+def get_reports_dir(subdir: str | None = None) -> Path:
+    """Return the repository `reports/` directory or a named subdirectory under it.
+
+    Args:
+        subdir: Optional category folder (e.g. `plan`, `audit`, `reviews`,
+            `reconcile`, `sync_logs`).
+
+    Returns:
+        Absolute path to the requested reports directory (not yet guaranteed to exist).
+    """
+    base = get_repo_root() / "reports"
+    return base / subdir if subdir else base
+
+
+def report_path(subdir: str, filename: str) -> Path:
+    """Return the path to a report file inside `reports/<subdir>/<filename>`."""
+    return get_reports_dir(subdir) / filename
+
+
 def ensure_parent_dir(path: Path) -> None:
     """Create the parent directory of `path` if it does not already exist.
 

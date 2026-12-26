@@ -3,7 +3,7 @@
 This repository is a CLI tool, `./bin/vault`, that organizes one person's scattered
 personal files into a folder called `MyVault/`. About 80% of the work is deterministic
 Python (scan, dedup, classify, copy); the remaining 20% is split across four narrow,
-read-mostly agents defined in `agents/*.md`.
+read-mostly agents defined in `.agents/agents/*.md`.
 
 @AGENTS.md
 
@@ -13,6 +13,8 @@ read-mostly agents defined in `agents/*.md`.
   ad hoc scripts, shell commands, or editor edits that create, delete, move, or rename a
   file outside of it.
 - Per-agent Copilot custom-agent adapters live in `.github/agents/*.agent.md`.
+- Agent skills are discovered directly from `.agents/skills/*/SKILL.md` (the
+  `.claude/skills/` entries are symlinks to the same folders).
 
 > [!IMPORTANT]
 > The `@AGENTS.md` reference above is documented to expand for Copilot CLI; other

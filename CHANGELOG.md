@@ -7,9 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-27
+
 ### Added
+- Single source of truth for harness assets: skills live in `.agents/skills/<name>/SKILL.md` and agents in `.agents/agents/<name>.md` (read natively by Antigravity); `.claude/skills/<name>` are relative symlinks to them, and `.claude/agents/*.md` and `.github/agents/*.agent.md` are thin adapters that point at the canonical agent file. The old top-level `skills/` and `agents/` folders are removed.
+- Example taxonomy gains `02_Bulgaria_EU/01_Blue_Card` subfolders and `10_Poland_EU`; example rules route Visa D and issued-card files to separate subfolders.
+- `content-apply` accepts an optional per-entry `document_date` (ISO date, not in the future) that replaces the required date prefix, so a reviewed file can be renamed to its actual document date.
+- `content-apply` may restore a missing `.pdf` extension, but only when the file content starts with `%PDF-`.
+- `signed-apply` accepts an optional `suggested_file_name` to rename protected files in place or while moving; the signature extension chain (`.pdf.asice`, `.pdf.p7s`, `.p7s.pdf`) must be kept, bundle members sharing a base name must keep sharing it, and renames are not combined with `rename_folder_to`.
+- Example taxonomy gains medical folders `07_Eyes_and_Vision` … `14_Genetics_and_DNA`.
+- Added private, review-first workflows for content recognition and renames, passport OCR proposals, signed-file moves and recovery, and reconciliation of missing indexed copies. Apply operations remain dry-run by default and operate on indexed copies.
+- Added layered local document recognition with optional DIAL classification for eligible files.
+
+### Changed
+- CI tests and releases now use the shared workflows repository.
+- Signed bundles are still never renamed automatically; documentation now describes the reviewed `signed-apply` rename path, and its CLI messages report moves or renames.
+- `bin/vault` re-executes itself with the project `.venv/bin/python` when it exists, so recognition always has `pymupdf` and the other recognition dependencies; previously `/usr/bin/env python3` could pick a system interpreter where PDFs were silently not rendered and DIAL received nothing.
+- `sync` logs are written via `common.report_path("sync_logs", ...)`; documentation now points at the categorized `reports/plan/` and `reports/audit/` paths.
 - `./bin/vault plan` now optionally calls the DIAL batch classifier (`scripts/core/dial_api.py`, `classify_needs_llm_batch`) for the `needs_llm` tail when `dial_api.enabled` is set in `config.local.yaml`, merging its `suggested_target_rel_path`, `suggested_category`, `confidence`, and `rationale` fields into the matching `reports/needs_llm.json` rows; a DIAL failure is logged to stderr and never stops the rest of `plan`; the `never_send_to_llm` exclusion is enforced by one shared filter function (`_needs_llm_candidates`) feeding both the DIAL request body and the report file, so the predicate is defined in exactly one place; items are currently classified from file name and source path alone, since nothing in this codebase extracts document text yet to fill the optional `text_excerpt` field `classify_needs_llm_batch` already accepts
 - `./bin/vault plan --dial`/`--no-dial` and `./bin/vault intake --dial`/`--no-dial` override `dial_api.enabled` from config for one run only, without editing `config.local.yaml`; the `vault-scan` and `vault-intake` Claude Code skills now ask a plain yes/no question before each run and pass the matching flag explicitly, so an interactive session never silently falls back to whatever the static config flag happens to be
+- Organization-specific example names and account-like test identifiers are generalized; machine-local paths and private reports remain excluded from version control.
+
+### Fixed
+- `content-apply` now moves a document together with its `duplicate`-status companion in the same bundle even when both already share a target folder, and updates the companion's `target_rel_path`, so DOCX/PDF pairs are no longer left behind when a folder is renumbered.
+- Planned destinations are unique even when normalized names collide; protected bundles retain their shared base name and signature extension chain.
 
 ## [0.1.0] - 2026-12-21
 
@@ -54,24 +75,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   files was found to contain real personal/legal/financial specifics baked into the
   example categories; `common.load_rules`/`load_taxonomy` now raise an actionable
   error pointing at the template if the personal copy is missing
-- Every real personal/legal/financial specific found in config files, code comments,
-  and docstrings (not just the three translated design docs) generalized the same
-  way: a deceased family member's name and case number, both banks, both property
-  nicknames, and the insurer
-- A second, independent audit pass found further specifics the first redaction round
-  missed, since generalized the same way and renamed consistently across code, config,
-  and docs: the specific city tied to the two already-pseudonymized properties,
-  dropped from their folder IDs and from prose; the specific alma mater, generalized
-  to a descriptive placeholder; and specific relocation-country and war-displacement
-  status wording, generalized to neutral terms
-- Narrowed the DIAL/CodeMie naming above after further review: `DIAL` stays a real
-  product name (the `dial_api` config key and module, Keychain service name, and
-  API references) - an independently confirmable, vendor-authored open-source
-  project, so naming it exposes nothing not already public - but every other
-  mention of the employer reverts back to a generic "the employer" placeholder,
-  since that is personal employment history rather than a product name; `CodeMie`
-  likewise reverts to plain `Claude Code`, since in this project it is only an
-  access proxy and not a meaningful harness distinction
+- Generalized example data and removed machine-specific and organization-specific
+  identifiers from published configuration and documentation.
 
-[Unreleased]: https://github.com/KolyaMetallist/personal-vault-organizer/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/KolyaMetallist/personal-vault-organizer/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/KolyaMetallist/personal-vault-organizer/releases/tag/v0.2.0
 [0.1.0]: https://github.com/KolyaMetallist/personal-vault-organizer/releases/tag/v0.1.0

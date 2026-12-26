@@ -19,8 +19,8 @@ Run this workflow with the `Bash` tool from the repository root:
    --no-dial` if they say no - always pass one of the two explicitly here rather than
    omitting the flag, so this run does not silently fall back to whatever
    `dial_api.enabled` happens to be set to in `config.local.yaml`. This turns the
-   refreshed index into `reports/migration_plan.csv`, `reports/needs_llm.json`,
-   `reports/taxonomy_diff.yaml`, and `reports/excluded_media_report.csv`. This only
+   refreshed index into `reports/plan/migration_plan.csv`, `reports/plan/needs_llm.json`,
+   `reports/plan/taxonomy_diff.yaml`, and `reports/plan/excluded_media_report.csv`. This only
    writes report files; it does not move or copy anything into the vault.
 3. Summarize both commands' output for the user in plain language: how many files were
    seen/new/updated, how many duplicates and bundles were found, how many files fell

@@ -8,17 +8,28 @@ relevant `scripts.core.*` module, and prints a short human-readable summary.
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import shutil
 import sqlite3
 import sys
+from datetime import datetime
+from pathlib import Path
 
 from scripts.core import apply as apply_mod
 from scripts.core import catalog
 from scripts.core import common
 from scripts.core import db
+from scripts.core import dial_api
+from scripts.core import dial_usage
 from scripts.core import gdrive_audit
+from scripts.core import index_recovery
+from scripts.core import passport_review
 from scripts.core import plan as plan_mod
+from scripts.core import recognize as recognize_mod
+from scripts.core import reconcile
 from scripts.core import scan as scan_mod
+from scripts.core import signed_move
 from scripts.core import sync as sync_mod
 
 
@@ -35,6 +46,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     scan_parser = subparsers.add_parser("scan", help="Read-only scan of configured sources.")
     scan_parser.add_argument("--source", dest="source", default=None, help="Only scan this source_id.")
+    scan_parser.add_argument(
+        "--path", action="append", type=Path, help="Scan a specific file and its bundle partners; repeatable."
+    )
 
     audit_parser = subparsers.add_parser("gdrive-audit", help="Read-only audit of legacy Google Drive.")
     audit_parser.add_argument("--include-shared", action="store_true", help="Include sharedWithMe items.")
@@ -53,6 +67,67 @@ def _build_parser() -> argparse.ArgumentParser:
     apply_parser.add_argument("--mode", choices=["clone", "copy"], default="clone")
     apply_parser.add_argument("--execute", action="store_true", help="Without this flag, apply is a dry-run.")
 
+    passport_parser = subparsers.add_parser(
+        "passport-review", help="Create a local OCR naming proposal for a vault folder."
+    )
+    passport_parser.add_argument("--folder", required=True, help="Folder relative to the vault root.")
+    passport_parser.add_argument("--report", required=True, help="Path for a new private JSON report.")
+
+    passport_apply_parser = subparsers.add_parser(
+        "passport-apply", help="Apply a reviewed passport naming report to vault copies."
+    )
+    passport_apply_parser.add_argument("--report", required=True, help="Private JSON report to apply.")
+    passport_apply_parser.add_argument(
+        "--execute", action="store_true", help="Without this flag, validate and print a dry-run summary."
+    )
+    review_parser = subparsers.add_parser("content-review", help="Prepare a private manifest for semantic renames.")
+    review_parser.add_argument("--folder", required=True, help="Folder relative to the vault root.")
+    review_parser.add_argument("--report", required=True, help="Path for a new private JSON report.")
+    review_parser.add_argument(
+        "--recognize",
+        action="store_true",
+        help="Run layered local recognition and (when enabled) DIAL vision into <report-stem>-recognition.json.",
+    )
+    review_parser.add_argument(
+        "--dial",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Force DIAL vision on (--dial) or off (--no-dial) during --recognize.",
+    )
+    review_apply_parser = subparsers.add_parser("content-apply", help="Apply reviewed semantic names to vault copies.")
+    review_apply_parser.add_argument("--report", required=True, help="Private JSON report to apply.")
+    review_apply_parser.add_argument("--execute", action="store_true", help="Without this flag, validate only.")
+    signed_review_parser = subparsers.add_parser(
+        "signed-review", help="Prepare a private protected-file move manifest."
+    )
+    signed_review_parser.add_argument("--folder", required=True, help="Folder relative to the vault root.")
+    signed_review_parser.add_argument("--report", required=True, type=Path, help="Path for a new private report.")
+    signed_review_parser.add_argument(
+        "--include", action="append", default=[], help="Explicit vault-relative case companion; repeatable."
+    )
+    signed_apply_parser = subparsers.add_parser("signed-apply", help="Move or rename reviewed protected files, keeping signature extensions.")
+    signed_apply_parser.add_argument("--report", required=True, type=Path, help="Private signed review report.")
+    signed_apply_parser.add_argument("--execute", action="store_true", help="Without this flag, validate only.")
+    signed_flags_parser = subparsers.add_parser(
+        "signed-flags", help="Strengthen applied protection flags from a verified protected-file inventory."
+    )
+    signed_flags_parser.add_argument("--report", required=True, type=Path, help="Private signed review report.")
+    signed_flags_parser.add_argument("--execute", action="store_true", help="Without this flag, validate only.")
+    signed_recover_parser = subparsers.add_parser("signed-recover", help="Recover an interrupted protected-file move.")
+    signed_recover_parser.add_argument("--journal", required=True, type=Path, help="Private pending journal.")
+    signed_recover_parser.add_argument("--execute", action="store_true", help="Without this flag, validate only.")
+    recover_parser = subparsers.add_parser("recover-index", help="Verify and restore applied rows from a saved catalog.")
+    recover_parser.add_argument("--catalog", type=Path, required=True, help="Pre-replan catalog snapshot.")
+    recover_parser.add_argument("--mapping", type=Path, required=True, help="Private applied rename mapping.")
+    recover_parser.add_argument("--execute", action="store_true", help="Without this flag, validate only.")
+
+    reconcile_parser = subparsers.add_parser(
+        "reconcile-missing", help="Review and index copies deleted manually from a vault folder."
+    )
+    reconcile_parser.add_argument("--folder", help="Existing vault-relative folder to review recursively.")
+    reconcile_parser.add_argument("--report", type=Path, required=True, help="Private review report.")
+    reconcile_parser.add_argument("--execute", action="store_true", help="Apply a previously created review.")
+
     subparsers.add_parser("docs", help="Generate README.md files and 00_CATALOG_INDEX.html.")
 
     sync_parser = subparsers.add_parser("sync", help="Sync the vault to a backup target.")
@@ -68,6 +143,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "this run only, overriding dial_api.enabled from config.",
     )
     subparsers.add_parser("status", help="Print a summary of the vault database.")
+    usage_parser = subparsers.add_parser("dial-usage", help="Save a private DIAL limits and usage snapshot.")
+    usage_parser.add_argument("--report", type=Path, help="Path for a new private JSON report.")
 
     return parser
 
@@ -117,7 +194,17 @@ def cmd_scan(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -
     Returns:
         Process exit code.
     """
-    stats = scan_mod.scan_all(conn, config, only_source=args.source)
+    if args.path:
+        if not args.source:
+            print("scan: --path requires --source", file=sys.stderr)
+            return 1
+        try:
+            stats = scan_mod.scan_selected_files(conn, config, args.source, args.path)
+        except ValueError as exc:
+            print(f"scan: {exc}", file=sys.stderr)
+            return 1
+    else:
+        stats = scan_mod.scan_all(conn, config, only_source=args.source)
     for source_id, stat in stats.items():
         print(
             f"[{source_id}] seen={stat.files_seen} new={stat.files_new} "
@@ -125,7 +212,7 @@ def cmd_scan(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -
         )
         for error in stat.errors:
             print(f"  ! {error}", file=sys.stderr)
-    return 0
+    return 1 if args.path and any(stat.errors for stat in stats.values()) else 0
 
 
 def cmd_gdrive_audit(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
@@ -230,7 +317,7 @@ def cmd_apply(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) 
         print(f"  ! {error}", file=sys.stderr)
     if not args.execute:
         print("Dry-run only. Re-run with --execute to write files.")
-    return 0
+    return int(any(error.startswith("ERROR:") for error in stats.errors))
 
 
 def cmd_docs(_args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
@@ -246,8 +333,271 @@ def cmd_docs(_args: argparse.Namespace, config: dict, conn: sqlite3.Connection) 
     """
     readme_count = catalog.generate_readmes(conn, config)
     index_path = catalog.generate_catalog_index(conn, config)
+    report_path = plan_mod.refresh_reports(conn)
     print(f"Generated {readme_count} README.md files")
     print(f"Catalog index: {index_path}")
+    print(f"Migration report: {report_path}")
+    return 0
+
+
+def _run_content_recognition(
+    conn: sqlite3.Connection, config: dict, report_path: Path, dial_override: bool | None
+) -> Path:
+    """Run layered recognition for entries in a freshly created content-review report.
+
+    Never sends files flagged `never_send_to_llm` (by database flag or `rules.yaml`
+    pattern on either source or vault path) to DIAL.
+
+    Args:
+        conn: Open vault database connection.
+        config: Loaded vault configuration.
+        report_path: Newly written content-review manifest.
+        dial_override: Explicit `--dial`/`--no-dial` override, or None.
+
+    Returns:
+        Path to the written private `<report-stem>-recognition.json` file (`0600`).
+    """
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    root = common.get_vault_root(config)
+    rules = common.load_rules()
+    blocked_patterns = rules.get("never_send_to_llm", [])
+    effective_config = _config_with_dial_override(config, dial_override)
+    use_dial = dial_api.is_enabled(effective_config)
+
+    items: list[tuple[Path, bool]] = []
+    entries = report.get("entries", [])
+    for entry in entries:
+        rel_path = entry["current_path"]
+        record = db.get_by_id(conn, entry["record_id"])
+        blocked = (
+            record is None
+            or record.security_flag == "never_send_to_llm"
+            or common.match_any_pattern(blocked_patterns, record.source_path)
+            or common.match_any_pattern(blocked_patterns, rel_path)
+        )
+        items.append((root / rel_path, not blocked))
+
+    results = recognize_mod.recognize_files(root, items, effective_config, use_dial=use_dial)
+    out_path = report_path.with_name(f"{report_path.stem}-recognition.json")
+    payload = {"version": 1, "report": str(report_path), "use_dial": use_dial, "items": results}
+    fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+
+    local_good = sum(1 for item in results if item["local"].get("good"))
+    dial_called = sum(
+        1 for item in results if not item.get("dial_skipped") and "dial_reused_from" not in item
+    )
+    dial_reused = sum(1 for item in results if "dial_reused_from" in item)
+    dial_skipped = sum(1 for item in results if item.get("dial_skipped"))
+    dial_errors = sum(1 for item in results if item.get("dial_error"))
+    needs_agent = sum(1 for item in results if item.get("needs_agent_review"))
+    print(
+        f"Recognized {len(results)} file(s): local_good={local_good}, dial_called={dial_called}, "
+        f"dial_reused={dial_reused}, dial_skipped={dial_skipped}, dial_errors={dial_errors}, "
+        f"needs_agent_review={needs_agent}."
+    )
+    print(f"Private recognition report: {out_path}")
+    return out_path
+
+
+def cmd_passport_review(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
+    """Create a local OCR proposal for a selected folder without changing the vault.
+
+    Args:
+        args: Parsed command arguments.
+        config: Loaded configuration.
+        conn: Open database connection.
+
+    Returns:
+        Process exit code.
+    """
+    is_content = getattr(args, "command", None) == "content-review"
+    report_path = Path(args.report)
+    try:
+        total, proposed, errors = passport_review.create_review(
+            conn, config, args.folder, report_path,
+            content_review=is_content,
+        )
+    except passport_review.PassportReviewError as exc:
+        print(f"Review failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"Reviewed {total} file(s); {proposed} name proposal(s); {errors} error(s).")
+    print(f"Private review report: {args.report}")
+    if is_content and getattr(args, "recognize", False):
+        if errors:
+            print("Skipping --recognize because the review manifest reported errors.", file=sys.stderr)
+            return 1
+        try:
+            _run_content_recognition(conn, config, report_path, getattr(args, "dial", None))
+        except (OSError, json.JSONDecodeError, recognize_mod.RecognitionError) as exc:
+            print(f"Recognition failed: {exc}", file=sys.stderr)
+            return 1
+    print("All proposals require human review. No files have been renamed.")
+    return 1 if errors else 0
+
+
+def cmd_passport_apply(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
+    """Apply a reviewed naming report to indexed vault copies.
+
+    Args:
+        args: Parsed command arguments.
+        config: Loaded configuration.
+        conn: Open database connection.
+
+    Returns:
+        Process exit code.
+    """
+    new_folders: list[str] = []
+    try:
+        files, folders = passport_review.apply_review(
+            conn, config, Path(args.report), execute=args.execute, new_folders=new_folders
+        )
+    except passport_review.PassportReviewError as exc:
+        print(f"Review apply failed: {exc}", file=sys.stderr)
+        return 1
+    if args.execute:
+        try:
+            readmes = catalog.generate_readmes(conn, config)
+            catalog_path = catalog.generate_catalog_index(conn, config)
+            migration_report = plan_mod.refresh_reports(conn)
+        except (OSError, sqlite3.Error) as exc:
+            print(
+                f"Index is up to date, but generated documentation or report refresh failed: {exc}. "
+                "Run `./bin/vault docs` to retry.",
+                file=sys.stderr,
+            )
+            return 1
+        print(f"Renamed or moved {files} file(s) and renamed {folders} folder(s); vault index updated.")
+        print(f"Refreshed {readmes} generated README file(s) and catalog: {catalog_path}")
+        print(f"Migration report: {migration_report}")
+        if files or folders:
+            report_path = Path(args.report)
+            applied_report = report_path.with_name(f"{report_path.stem}-applied{report_path.suffix}")
+            print(f"Applied report: {applied_report}")
+        else:
+            print("No path changes were needed; no applied report was created.")
+        print("Source originals outside the vault were not changed.")
+    else:
+        print(f"Dry-run: would rename or move {files} file(s) and rename {folders} folder(s).")
+        for folder in new_folders:
+            print(f"  would create new folder: {folder}")
+        print("No files, folders, or database records were changed. Add --execute to apply.")
+    return 0
+
+
+def cmd_signed_review(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
+    """Create a private manifest of potentially signed files and their indexed partners."""
+    try:
+        count = signed_move.create_review(conn, config, args.folder, args.report, include=args.include)
+    except (signed_move.SignedMoveError, OSError, sqlite3.Error) as exc:
+        print(f"Protected review failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"Reviewed {count} protected file(s) and case companion(s); no destinations have been proposed.")
+    print(f"Private review report: {args.report}")
+    print("Verify case membership and destinations manually; signatures were not validated.")
+    return 0
+
+
+def cmd_signed_apply(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
+    """Apply a manually reviewed protected-file move, preserving current names."""
+    try:
+        count, folders = signed_move.apply_review(conn, config, args.report, execute=args.execute)
+    except (signed_move.SignedMoveError, OSError, sqlite3.Error) as exc:
+        print(f"Protected move failed: {exc}", file=sys.stderr)
+        return 1
+    if not args.execute:
+        print(f"Dry-run: would move or rename {count} case file(s), keeping signature extensions.")
+        for folder in folders:
+            print(f"  would create new folder: {folder}")
+        print("No files or index records were changed. Add --execute to apply.")
+        return 0
+    print(f"Moved or renamed {count} case file(s), keeping signature extensions.")
+    if count:
+        print(f"Applied journal: {args.report.with_name(f'{args.report.stem}-applied.json')}")
+        try:
+            cmd_docs(args, config, conn)
+        except (OSError, sqlite3.Error) as exc:
+            print(f"Move committed, but report refresh failed: {exc}. Run `./bin/vault docs`.", file=sys.stderr)
+            return 1
+    return 0
+
+
+def cmd_signed_recover(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
+    """Recover or finalize an interrupted protected-file move from its journal."""
+    try:
+        state, count = signed_move.recover_pending(conn, config, args.journal, execute=args.execute)
+    except (signed_move.SignedMoveError, OSError, sqlite3.Error) as exc:
+        print(f"Protected recovery failed: {exc}", file=sys.stderr)
+        return 1
+    action = "restore" if state == "before" else "finalize"
+    print(f"{'Completed' if args.execute else 'Dry-run:'} {action} for {count} journaled file(s).")
+    if args.execute:
+        try:
+            cmd_docs(args, config, conn)
+        except (OSError, sqlite3.Error) as exc:
+            print(f"Recovery completed, but report refresh failed: {exc}. Run `./bin/vault docs`.", file=sys.stderr)
+            return 1
+    return 0
+
+
+def cmd_signed_flags(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
+    """Strengthen protection flags without changing files or destinations."""
+    try:
+        count = signed_move.refresh_protection_flags(conn, config, args.report, execute=args.execute)
+    except (signed_move.SignedMoveError, OSError, sqlite3.Error) as exc:
+        print(f"Protection flag update failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"{'Updated' if args.execute else 'Dry-run: would update'} {count} protection flag(s).")
+    print("No files or destinations were changed. Signature validity was not checked.")
+    if args.execute and count:
+        try:
+            cmd_docs(args, config, conn)
+        except (OSError, sqlite3.Error) as exc:
+            print(f"Flags committed, but report refresh failed: {exc}. Run `./bin/vault docs`.", file=sys.stderr)
+            return 1
+    return 0
+
+
+def cmd_recover_index(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
+    """Check historical destinations and optionally restore their applied status."""
+    try:
+        count = index_recovery.recover(conn, config, args.catalog, args.mapping, execute=args.execute)
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+        print(f"Index recovery failed: {exc}", file=sys.stderr)
+        return 1
+    action = "Restored" if args.execute else "Dry-run: would restore"
+    print(f"{action} {count} verified index records. No vault files were copied or moved.")
+    return 0
+
+
+def cmd_reconcile_missing(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
+    """Review missing copies or apply an already reviewed report."""
+    if args.execute == bool(args.folder):
+        print("reconcile-missing: use --folder for review, or --execute for an existing report", file=sys.stderr)
+        return 1
+    try:
+        if not args.execute:
+            entries = reconcile.create_review(conn, config, args.folder, args.report)
+            print(f"Review: {len(entries)} missing indexed file(s). No index records changed.")
+            for entry in entries:
+                print(f"  {entry['id']}: {entry['vault_path']}")
+            print(f"Private report: {args.report}")
+            print("Review every entry; use the same --report with --execute to update the index.")
+            return 0
+        count, additional = reconcile.apply_review(conn, config, args.report)
+    except (reconcile.ReconcileError, sqlite3.Error) as exc:
+        print(f"reconcile-missing: {exc}", file=sys.stderr)
+        return 1
+    print(f"Recorded {count} missing file(s); suppressed {additional} pending record(s). No files were deleted.")
+    try:
+        report_path = plan_mod.refresh_reports(conn)
+    except (OSError, sqlite3.Error) as exc:
+        print(f"Index updated, but report refresh failed: {exc}. Run `./bin/vault docs` to retry.", file=sys.stderr)
+        return 1
+    print(f"Migration report: {report_path}")
+    print("Vault README files and catalog were not refreshed; run `./bin/vault docs` after reviewing overwrites.")
     return 0
 
 
@@ -262,14 +612,26 @@ def cmd_sync(args: argparse.Namespace, config: dict) -> int:
         Process exit code.
     """
     targets = [args.target] if args.target else None
-    results = sync_mod.sync_all(config, targets=targets, execute=args.execute)
+    try:
+        results = sync_mod.sync_all(config, targets=targets, execute=args.execute)
+    except (sync_mod.SyncSafetyError, common.VaultConfigError) as exc:
+        print(f"sync: {exc}", file=sys.stderr)
+        return 1
+    failed = False
     for result in results:
         if result.skipped_reason:
             print(f"[{result.target}] skipped: {result.skipped_reason}")
             continue
+        if result.returncode:
+            print(
+                f"[{result.target}] failed with exit code {result.returncode} (log: {result.log_path})",
+                file=sys.stderr,
+            )
+            failed = True
+            continue
         verb = "synced" if result.executed else "would sync"
         print(f"[{result.target}] {verb} {result.files_would_transfer} files (log: {result.log_path})")
-    return 0
+    return 1 if failed else 0
 
 
 def cmd_intake(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
@@ -316,7 +678,7 @@ def cmd_status(_args: argparse.Namespace, config: dict, conn: sqlite3.Connection
         print(f"  {status}: {count}")
     if usage is not None:
         print(f"Free space at {vault_root}: {usage.free / 1e9:.1f} GB")
-    audit_csv = common.get_repo_root() / "reports" / "gdrive_audit.csv"
+    audit_csv = common.report_path("audit", "gdrive_audit.csv")
     print(f"gdrive-audit report present: {audit_csv.exists()}")
     return 0
 
@@ -345,6 +707,17 @@ def main(argv: list[str]) -> int:
     if args.command == "sync":
         return cmd_sync(args, config)
 
+    if args.command == "dial-usage":
+        try:
+            report = args.report
+            if report is None:
+                report = common.report_path("dial", f"dial_usage_{datetime.now():%Y%m%d_%H%M%S}.json")
+                common.ensure_parent_dir(report)
+            return 0 if dial_usage.create_snapshot(config, report) else 1
+        except (dial_usage.DialUsageError, OSError, ValueError) as exc:
+            print(f"dial-usage: {exc}", file=sys.stderr)
+            return 1
+
     try:
         db_path = common.get_db_path(config)
         conn = db.connect(db_path)
@@ -358,6 +731,16 @@ def main(argv: list[str]) -> int:
             "gdrive-audit": cmd_gdrive_audit,
             "plan": cmd_plan,
             "apply": cmd_apply,
+            "passport-review": cmd_passport_review,
+            "passport-apply": cmd_passport_apply,
+            "content-review": cmd_passport_review,
+            "content-apply": cmd_passport_apply,
+            "signed-review": cmd_signed_review,
+            "signed-apply": cmd_signed_apply,
+            "signed-flags": cmd_signed_flags,
+            "signed-recover": cmd_signed_recover,
+            "recover-index": cmd_recover_index,
+            "reconcile-missing": cmd_reconcile_missing,
             "docs": cmd_docs,
             "intake": cmd_intake,
             "status": cmd_status,

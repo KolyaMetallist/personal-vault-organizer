@@ -15,13 +15,14 @@ so there is exactly one copy of these rules to keep current.
 
 ## What Claude Code can use here
 
-- **Skills** in `skills/` wrap the common `./bin/vault` workflows for this repository:
-  `vault-scan`, `vault-apply`, and `vault-intake`. Each skill runs the matching
+- **Skills** in `.claude/skills/` are symlinks to the canonical workflows in
+  `.agents/skills/*/SKILL.md`: `vault-scan`, `vault-apply`, `vault-intake`, `vault-content-review`, and
+  `vault-passport-review`. Each skill runs the matching
   `./bin/vault` command(s) and summarizes the result in plain language;
   `vault-apply` always shows a dry-run summary first and waits for your explicit
   confirmation before re-running with `--execute`.
-- **Subagents** in `.claude/agents/` mirror the four canonical agents described in
-  `agents/*.md`: `taxonomy-architect`, `doc-classifier`, and `safety-reviewer` are
+- **Subagents** in `.claude/agents/` are thin adapters for the four canonical agents in
+  `.agents/agents/*.md`: `taxonomy-architect`, `doc-classifier`, and `safety-reviewer` are
   read-only (`Read, Grep, Glob`); `catalog-curator` additionally has `Edit`, scoped to
   rewording already-generated `README.md` files under the vault root.
 

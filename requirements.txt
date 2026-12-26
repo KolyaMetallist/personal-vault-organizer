@@ -1,1 +1,23 @@
+# Core dependencies
 PyYAML>=6.0
+xlrd>=2.0.2,<3.0
+
+# Layered document recognition & extraction (used by `vault content-review --recognize`).
+# scripts/core/recognize.py imports optional engines lazily and skips any missing
+# system binary (e.g. Homebrew tools on macOS: tesseract, tesseract-lang, zbar, exiftool, libheif, webp).
+pymupdf>=2.0
+openpyxl>=3.1
+python-docx>=1.1
+python-pptx>=1.0
+filetype>=1.2
+Pillow>=11.0
+pillow-heif>=1.0
+opencv-python-headless>=4.10
+imagehash>=4.3
+ExifRead>=3.0
+zxing-cpp>=2.3
+pyzbar>=0.1.9
+mrz>=0.6
+pytesseract>=0.3.13
+onnxruntime>=1.20
+rapidocr>=3.0

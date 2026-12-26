@@ -39,6 +39,15 @@ CREATE INDEX IF NOT EXISTS idx_files_sha256 ON files(sha256);
 CREATE INDEX IF NOT EXISTS idx_files_md5 ON files(md5);
 CREATE INDEX IF NOT EXISTS idx_files_bundle_id ON files(bundle_id);
 CREATE INDEX IF NOT EXISTS idx_files_status ON files(status);
+CREATE TABLE IF NOT EXISTS folder_aliases (
+    old_rel_path TEXT PRIMARY KEY,
+    new_rel_path TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS suppressed_content (
+    sha256 TEXT PRIMARY KEY,
+    origin_file_id INTEGER NOT NULL,
+    recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 _FIELDS = (
@@ -137,6 +146,65 @@ def connect(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _rebase(rel_path: str, old: str, new: str) -> str | None:
+    """Return `rel_path` moved from under `old` to `new`, or None if unrelated."""
+    if rel_path == old:
+        return new
+    if rel_path.startswith(old + "/"):
+        return new + rel_path[len(old):]
+    return None
+
+
+def record_folder_rename(conn: sqlite3.Connection, old_rel_path: str, new_rel_path: str) -> None:
+    """Remember a vault folder rename so later planning follows it.
+
+    Existing aliases that pointed into the renamed folder are rewritten, so a
+    chain of renames always resolves in one step. The caller owns the transaction.
+
+    Args:
+        conn: Open vault database connection.
+        old_rel_path: Previous folder path relative to the vault root.
+        new_rel_path: New folder path relative to the vault root.
+    """
+    if old_rel_path == new_rel_path:
+        return
+    for row in conn.execute("SELECT old_rel_path, new_rel_path FROM folder_aliases").fetchall():
+        rebased = _rebase(row["new_rel_path"], old_rel_path, new_rel_path)
+        if rebased is not None:
+            conn.execute(
+                "UPDATE folder_aliases SET new_rel_path = ? WHERE old_rel_path = ?", (rebased, row["old_rel_path"])
+            )
+    conn.execute("DELETE FROM folder_aliases WHERE old_rel_path = ?", (new_rel_path,))
+    conn.execute(
+        "INSERT OR REPLACE INTO folder_aliases (old_rel_path, new_rel_path) VALUES (?, ?)",
+        (old_rel_path, new_rel_path),
+    )
+
+
+def load_folder_aliases(conn: sqlite3.Connection) -> dict[str, str]:
+    """Return recorded folder renames as old path -> current path."""
+    return {row["old_rel_path"]: row["new_rel_path"] for row in conn.execute("SELECT * FROM folder_aliases")}
+
+
+def resolve_folder_alias(aliases: dict[str, str], rel_path: str | None) -> str | None:
+    """Map a planned folder through the most specific recorded rename.
+
+    Args:
+        aliases: Mapping from `load_folder_aliases`.
+        rel_path: Planned folder relative to the vault root, or None.
+
+    Returns:
+        The current folder path, or `rel_path` when no rename applies.
+    """
+    if rel_path is None:
+        return None
+    for old in sorted(aliases, key=len, reverse=True):
+        rebased = _rebase(rel_path, old, aliases[old])
+        if rebased is not None:
+            return rebased
+    return rel_path
+
+
 def init_db(db_path: Path) -> None:
     """Create the vault database and schema if they do not already exist.
 
@@ -175,7 +243,8 @@ def upsert_file_record(conn: sqlite3.Connection, record: FileRecord) -> int:
     updates = ", ".join(f"{f} = excluded.{f}" for f in _FIELDS if f not in ("source_id", "source_path"))
     sql = (
         f"INSERT INTO files ({columns}) VALUES ({placeholders}) "
-        f"ON CONFLICT(source_id, source_path) DO UPDATE SET {updates}"
+        f"ON CONFLICT(source_id, source_path) DO UPDATE SET {updates} "
+        "WHERE files.status != 'applied'"
     )
     params = {field: getattr(record, field) for field in _FIELDS}
     params["is_signed_immutable"] = int(record.is_signed_immutable)
@@ -300,3 +369,36 @@ def count_by_status(conn: sqlite3.Connection) -> dict[str, int]:
     """
     rows = conn.execute("SELECT status, COUNT(*) AS n FROM files GROUP BY status").fetchall()
     return {row["status"]: row["n"] for row in rows}
+
+
+def suppressed_record_ids(conn: sqlite3.Connection) -> set[int]:
+    """Find non-applied records blocked by content tombstones or their bundles."""
+    rows = conn.execute(
+        """
+        SELECT id FROM files
+        WHERE status != 'applied' AND (
+            sha256 IN (SELECT sha256 FROM suppressed_content)
+            OR bundle_id IN (
+                SELECT bundle_id FROM files
+                WHERE bundle_id IS NOT NULL AND sha256 IN (SELECT sha256 FROM suppressed_content)
+            )
+        )
+        """
+    )
+    return {row["id"] for row in rows}
+
+
+def suppress_deleted_content(conn: sqlite3.Connection) -> int:
+    """Stand down pending records matching tombstones and their bundle partners.
+
+    The caller owns the transaction.
+    """
+    ids = suppressed_record_ids(conn)
+    if not ids:
+        return 0
+    before = conn.total_changes
+    conn.executemany(
+        "UPDATE files SET status = 'suppressed' WHERE id = ? AND status != 'suppressed'",
+        ((file_id,) for file_id in ids),
+    )
+    return conn.total_changes - before

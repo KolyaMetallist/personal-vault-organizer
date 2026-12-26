@@ -10,7 +10,7 @@ bug reports and pull requests are welcome, and review is kept lightweight.
 > [!WARNING]
 > Never bypass `./bin/vault` with direct file operations on vault data, and never
 > relax the hard safety rules: zero data loss, dry-run-by-default, File Bundling
-> (a signed bundle is never renamed), secret handling, and normalized naming for
+> (a signed bundle is never automatically renamed or split), secret handling, and normalized naming for
 > ordinary documents. See [`AGENTS.md`](AGENTS.md) for the canonical, full statement
 > of these rules - this guide doesn't restate them, and a PR that weakens any of
 > them won't be merged.
@@ -72,14 +72,14 @@ customized, so they are never committed; a PR changes the generic `*.example.yam
 templates instead, using placeholder categories the same way the existing ones do
 (`DeceasedFamilyMember`, `BankA`/`BankB`, `PropertyA`/`PropertyB`, ...).
 
-The `taxonomy-architect` agent (`agents/taxonomy-architect.md`) exists specifically to
+The `taxonomy-architect` agent (`.agents/agents/taxonomy-architect.md`) exists specifically to
 draft refinements to these files, by reasoning over aggregate statistics -
-`reports/taxonomy_diff.yaml`, `reports/migration_plan.csv`, and `./bin/vault status`
+`reports/plan/taxonomy_diff.yaml`, `reports/plan/migration_plan.csv`, and `./bin/vault status`
 output - rather than by reading individual files. It never edits the YAML itself; a
 human applies the parts of its suggestion they accept by hand. If you're proposing a
 taxonomy or rules change yourself:
 
-1. Run `./bin/vault plan` to regenerate `reports/taxonomy_diff.yaml`, or otherwise
+1. Run `./bin/vault plan` to regenerate `reports/plan/taxonomy_diff.yaml`, or otherwise
    identify the statistic or recurring pattern that justifies the change.
 2. State that justification in your PR description (for example, "23 files matching
    `*.heic` landed in `99_QUARANTINE_AND_REVIEW`").

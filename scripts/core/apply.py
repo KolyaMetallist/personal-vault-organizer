@@ -76,6 +76,32 @@ def apply_plan(conn: sqlite3.Connection, config: dict, mode: str = "clone", exec
     """
     vault_root = common.get_vault_root(config)
     rows = list(db.iter_all(conn, status="planned"))
+    blocked = db.suppressed_record_ids(conn)
+    if any(row.id in blocked for row in rows):
+        return ApplyStats(
+            planned=len(rows), applied=0, skipped_duplicates=db.count_by_status(conn).get("duplicate", 0),
+            bytes_copied=0, mode=mode,
+            errors=["ERROR: plan contains content blocked by a deletion; run plan again before applying."],
+        )
+    if execute and conn.execute("SELECT 1 FROM suppressed_content LIMIT 1").fetchone():
+        for row in rows:
+            if _is_folder_bundle(row):
+                continue
+            try:
+                actual_sha256 = common.sha256_file(Path(row.source_path))
+            except OSError as exc:
+                error = f"ERROR: cannot verify source before applying: {row.source_path}: {exc}"
+                break
+            if not row.sha256 or actual_sha256 != row.sha256:
+                error = f"ERROR: source changed since scan; rescan and replan before applying: {row.source_path}"
+                break
+        else:
+            error = None
+        if error:
+            return ApplyStats(
+                planned=len(rows), applied=0, skipped_duplicates=db.count_by_status(conn).get("duplicate", 0),
+                bytes_copied=0, mode=mode, errors=[error],
+            )
     total_bytes = sum(row.size_bytes for row in rows)
     common.disk_space_guard(vault_root, total_bytes, label="apply")
 
@@ -94,6 +120,9 @@ def apply_plan(conn: sqlite3.Connection, config: dict, mode: str = "clone", exec
     for row in rows:
         dest = _resolve_destination(row, vault_root, claimed, stats.errors)
         if dest is None:
+            continue
+        if dest.exists() or dest.is_symlink():
+            stats.errors.append(f"ERROR: destination already exists; refusing to overwrite: {dest}")
             continue
 
         if not execute:

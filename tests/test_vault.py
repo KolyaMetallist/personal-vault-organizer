@@ -13,10 +13,14 @@ re-run this suite and reconcile any mismatch.
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
+import os
 import tempfile
 import unittest
+import unicodedata
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -24,11 +28,13 @@ from unittest.mock import patch
 
 from scripts.core import apply
 from scripts.core import bundle
+from scripts.core import cli
 from scripts.core import common
 from scripts.core import db
 from scripts.core import gdrive_audit
 from scripts.core import naming
 from scripts.core import plan
+from scripts.core import scan
 
 
 def _empty_media_filter() -> dict[str, Any]:
@@ -62,6 +68,102 @@ def _json_contains_id(node: object, target_id: int) -> bool:
     if isinstance(node, list):
         return any(_json_contains_id(item, target_id) for item in node)
     return False
+
+
+def _build_plan_in_test_root(
+    conn: Any, config: dict[str, Any], rules: dict[str, Any], media_filter: dict[str, Any], test_root: Path
+) -> plan.PlanResult:
+    """Keep generated planning reports inside the isolated test directory."""
+    (test_root / "reports").mkdir(exist_ok=True)
+    with patch.object(common, "get_repo_root", return_value=test_root):
+        return plan.build_plan(conn, config, rules, media_filter)
+
+
+class SelectedScanTests(unittest.TestCase):
+    """Tests for narrowly scoped scans without touching real user data."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.source = self.root / "source"
+        self.source.mkdir()
+        self.conn = db.connect(self.root / "index.db")
+        self.addCleanup(self.conn.close)
+        self.config = {"sources": [{"source_id": "work", "path": str(self.source), "enabled": True}]}
+
+    def test_selected_file_scans_bundle_partner_only(self) -> None:
+        doc = self.source / "draft.docx"
+        pdf = self.source / "draft.pdf"
+        unrelated = self.source / "other.pdf"
+        for path in (doc, pdf, unrelated):
+            path.write_text(path.name)
+        result = scan.scan_selected_files(self.conn, self.config, "work", [doc, pdf])
+        records = list(db.iter_all(self.conn))
+        self.assertEqual({row.source_path for row in records}, {str(doc), str(pdf)})
+        self.assertEqual(len({row.bundle_id for row in records}), 1)
+        self.assertEqual(result["work"].files_seen, 2)
+
+    def test_invalid_selection_does_not_index_other_files(self) -> None:
+        doc = self.source / "valid.txt"
+        doc.write_text("valid")
+        with self.assertRaises(ValueError):
+            scan.scan_selected_files(self.conn, self.config, "work", [doc, self.root / "outside.txt"])
+        self.assertEqual(list(db.iter_all(self.conn)), [])
+
+    def test_selecting_signature_includes_immutable_base(self) -> None:
+        doc = self.source / "document.pdf"
+        signature = self.source / "document.pdf.p7s"
+        doc.write_text("document")
+        signature.write_text("signature")
+        scan.scan_selected_files(self.conn, self.config, "work", [signature])
+        records = list(db.iter_all(self.conn))
+        self.assertEqual({row.source_path for row in records}, {str(doc), str(signature)})
+        self.assertTrue(all(row.is_signed_immutable for row in records))
+        self.assertEqual(len({row.bundle_id for row in records}), 1)
+
+    def test_scanning_pdf_signature_markers_preserves_bundle_names(self) -> None:
+        """A new signed-marker PDF and its DOCX partner remain immutable during planning."""
+        doc = self.source / "contract.docx"
+        pdf = self.source / "contract.pdf"
+        doc.write_bytes(b"document")
+        pdf.write_bytes(b"%PDF-1.7\n/ByteRange [0 1 2 3]")
+        scan.scan_selected_files(self.conn, self.config, "work", [pdf])
+        _build_plan_in_test_root(self.conn, self.config, {"categories": []}, _empty_media_filter(), self.root)
+        records = list(db.iter_all(self.conn))
+        self.assertEqual(len(records), 2)
+        self.assertTrue(all(record.is_signed_immutable for record in records))
+        self.assertTrue(all(record.target_file_name == record.file_name for record in records))
+
+    def test_rejects_symlink_and_file_inside_opaque_bundle(self) -> None:
+        doc = self.source / "file.txt"
+        doc.write_text("content")
+        link = self.source / "link.txt"
+        link.symlink_to(doc)
+        container = self.source / "signed.asice"
+        container.mkdir()
+        inside = container / "document.txt"
+        inside.write_text("content")
+        for path in (link, inside):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                scan.scan_selected_files(self.conn, self.config, "work", [path])
+        self.assertEqual(list(db.iter_all(self.conn)), [])
+
+    def test_new_bundle_partner_of_applied_file_is_rejected(self) -> None:
+        doc = self.source / "draft.docx"
+        doc.write_text("draft")
+        scan.scan_selected_files(self.conn, self.config, "work", [doc])
+        record = next(db.iter_all(self.conn))
+        db.update_fields(self.conn, record.id, status="applied")
+        pdf = self.source / "draft.pdf"
+        pdf.write_text("pdf")
+        with self.assertRaisesRegex(ValueError, "Bundle membership changed"):
+            scan.scan_selected_files(self.conn, self.config, "work", [pdf])
+        self.assertEqual(len(list(db.iter_all(self.conn))), 1)
+
+    def test_cli_requires_source_for_selected_path(self) -> None:
+        args = cli._build_parser().parse_args(["scan", "--path", str(self.source / "file.txt")])
+        self.assertEqual(cli.cmd_scan(args, self.config, self.conn), 1)
 
 
 class FileBundlingTests(unittest.TestCase):
@@ -109,6 +211,18 @@ class FileBundlingTests(unittest.TestCase):
         self.assertTrue(info.is_signed_immutable)
         self.assertEqual(info.members, [signature])
 
+    def test_detached_signed_pdf_keeps_its_docx_partner(self) -> None:
+        """A detached PDF signature cannot split the associated DOCX/PDF pair."""
+        docx = self.root / "contract.docx"
+        docx.write_bytes(b"document")
+        pdf = self.root / "contract.pdf"
+        pdf.write_bytes(b"%PDF-1.7")
+        signature = self.root / "contract.pdf.p7s"
+        signature.write_bytes(b"signature")
+        bundles = self._detect()
+        self.assertTrue(bundles[pdf].is_signed_immutable)
+        self.assertEqual(set(bundles[pdf].members), {docx, pdf, signature})
+
     def test_docx_pdf_shared_stem_is_grouped_but_not_immutable(self) -> None:
         docx = self.root / "contract.docx"
         docx.write_text("docx body")
@@ -122,6 +236,18 @@ class FileBundlingTests(unittest.TestCase):
         self.assertEqual(info.bundle_type, "docx_pdf")
         self.assertFalse(info.is_signed_immutable)
         self.assertIn(pdf, info.members)
+
+    def test_pdf_signature_markers_protect_pdf_and_docx_pair(self) -> None:
+        """A PDF with signature markers makes its matching DOCX immutable too."""
+        docx = self.root / "contract.docx"
+        docx.write_bytes(b"document")
+        pdf = self.root / "contract.pdf"
+        pdf.write_bytes(b"%PDF-1.7\n/ByteRange [0 1 2 3]")
+        bundles = self._detect()
+        self.assertTrue(bundles[pdf].is_signed_immutable)
+        self.assertEqual(bundles[pdf].bundle_type, "signed_pdf")
+        self.assertEqual(set(bundles[pdf].members), {docx, pdf})
+        self.assertEqual(bundles[docx], bundles[pdf])
 
     def test_asice_folder_is_opaque_and_signed_immutable(self) -> None:
         asice_dir = self.root / "sample.asice"
@@ -137,6 +263,18 @@ class FileBundlingTests(unittest.TestCase):
         self.assertTrue(info.is_signed_immutable)
         self.assertNotIn(dummy, info.members)
         self.assertNotIn(dummy, bundles)
+
+    def test_adoc_archive_is_immutable_but_plain_asciidoc_is_not(self) -> None:
+        """Signed ADOC containers must not make ordinary AsciiDoc immutable."""
+        archive = self.root / "signed.adoc"
+        with zipfile.ZipFile(archive, "w") as file:
+            file.writestr("META-INF/signatures.xml", b"fixture")
+        text = self.root / "notes.adoc"
+        text.write_text("= Notes\n")
+        bundles = self._detect()
+        self.assertTrue(bundles[archive].is_signed_immutable)
+        self.assertEqual(bundles[archive].bundle_type, "adoc_file")
+        self.assertNotIn(text, bundles)
 
 
 class DoubleHashingTests(unittest.TestCase):
@@ -244,6 +382,277 @@ class RulesApplicationTests(unittest.TestCase):
         self.assertEqual(unmatched.target_rel_path, "99_QUARANTINE_AND_REVIEW")
         self.assertEqual(unmatched.classification_source, "needs_llm")
 
+    def test_bulgarian_dossier_rules_match_only_specific_direct_children(self) -> None:
+        """Precise dossier names route correctly without capturing unrelated files."""
+        rules = common.load_yaml(Path(__file__).resolve().parents[1] / "config" / "rules.example.yaml")
+        base = "01_IDENTITY_AND_PERSONAL/02_Bulgaria_EU"
+        cases = {
+            "AmbassyReceipt.pdf": "01_Blue_Card/05_Fees_and_Receipts",
+            "2026-07-01_Blue Card Fee Receipt.pdf": "01_Blue_Card/05_Fees_and_Receipts",
+            "transferReceiptCourtAppeal.pdf": "01_Blue_Card/05_Fees_and_Receipts",
+            "Молба_signed.pdf": "01_Blue_Card/04_Correspondence",
+            "Възражение_Миграция_28072026.docx": "01_Blue_Card/04_Correspondence",
+            "Разпореждане.pdf": "01_Blue_Card/04_Correspondence",
+            "BGVisaD.pdf": "01_Blue_Card/02_Visa_D",
+            "VisaDForm.docx": "01_Blue_Card/02_Visa_D",
+            "Blue_Card_Back.heic": "01_Blue_Card/03_Issued_Card",
+        }
+        for name, folder in cases.items():
+            with self.subTest(name=name):
+                result = plan.classify_file(f"/Users/example/Documents/docs/bc/{name}", name, rules, {})
+                self.assertEqual(result.target_rel_path, f"{base}/{folder}")
+                self.assertTrue(result.override_learned_route)
+
+        for path in (
+            "/Users/example/Documents/docs/bc/pension/AmbassyReceipt.pdf",
+            "/Users/example/Documents/docs/bc/nra/Молба.pdf",
+            "/Users/example/Documents/docs/bc/auto/BGVisaD.pdf",
+            "/Users/example/Documents/docs/other/AmbassyReceipt.pdf",
+            "/Users/example/Documents/docs/bc/AmbassyReceipt_template.pdf",
+            "/Users/example/Documents/docs/bc/Молба_receipt.pdf",
+            "/Users/example/Documents/docs/bc/Blue Card Fee Receipt.pdf.zip",
+        ):
+            with self.subTest(path=path):
+                result = plan.classify_file(path, Path(path).name, rules, {})
+                self.assertFalse(result.override_learned_route)
+                self.assertNotIn(result.target_rel_path, {f"{base}/{folder}" for folder in cases.values()})
+
+    def test_precise_rule_takes_priority_over_learned_route(self) -> None:
+        """Explicit narrow rules beat learned routes without moving applied files."""
+        rules = common.load_yaml(Path(__file__).resolve().parents[1] / "config" / "rules.example.yaml")
+        rules["categories"].append({
+            "id": "dossier_fallback", "patterns": [r"/docs/bc/"],
+            "target_rel_path": "identity/fallback", "media_class": "document",
+        })
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            conn = db.connect(root / "test.db")
+            self.addCleanup(conn.close)
+            source = root / "docs" / "bc"
+            for name, status, target, classification in (
+                ("previous.pdf", "applied", "identity/previous", "manual"),
+                ("BGVisaD.pdf", "scanned", None, None),
+                ("unclear.pdf", "scanned", None, None),
+            ):
+                db.upsert_file_record(conn, db.FileRecord(
+                    source_id="test", source_path=str(source / name), file_name=name,
+                    ext="pdf", size_bytes=1, sha256=name, status=status,
+                    target_rel_path=target, target_file_name=name if target else None,
+                    classification_source=classification,
+                ))
+            _build_plan_in_test_root(conn, {}, rules, _empty_media_filter(), root)
+            records = {record.file_name: record for record in db.iter_all(conn)}
+            self.assertEqual(
+                (records["BGVisaD.pdf"].target_rel_path, records["BGVisaD.pdf"].classification_source),
+                ("01_IDENTITY_AND_PERSONAL/02_Bulgaria_EU/01_Blue_Card/02_Visa_D", "rule"),
+            )
+            self.assertEqual(
+                (records["unclear.pdf"].target_rel_path, records["unclear.pdf"].classification_source),
+                ("identity/previous", "learned"),
+            )
+            self.assertEqual(
+                (records["previous.pdf"].target_rel_path, records["previous.pdf"].status),
+                ("identity/previous", "applied"),
+            )
+
+    def test_military_documents_are_routed_for_composed_and_macos_names(self) -> None:
+        """Explicit military documents are separated without capturing other sources."""
+        rules = common.load_yaml(Path(__file__).resolve().parents[1] / "config" / "rules.example.yaml")
+        name = "Військово-обліковий документ.pdf"
+        target = "01_IDENTITY_AND_PERSONAL/07_Military_Records_UA/01_Records_and_Certificates"
+        for folder in ("army", "bc"):
+            for candidate in (name, unicodedata.normalize("NFD", name)):
+                with self.subTest(folder=folder, name=candidate):
+                    result = plan.classify_file(f"/Users/example/docs/{folder}/{candidate}", candidate, rules, {})
+                    self.assertEqual(result.target_rel_path, target)
+                    self.assertTrue(result.override_learned_route)
+        name = "Заява.pdf"
+        result = plan.classify_file(f"/Users/example/docs/army/{name}", name, rules, {})
+        self.assertEqual(result.target_rel_path, "01_IDENTITY_AND_PERSONAL/07_Military_Records_UA")
+        self.assertFalse(result.override_learned_route)
+        result = plan.classify_file(f"/Users/example/docs/bc/nra/{name}", name, rules, {})
+        self.assertNotEqual(result.target_rel_path, target)
+
+    def test_finance_rules_are_specific_to_reviewed_formats_and_locations(self) -> None:
+        """Only unambiguous exports override existing source-folder routes."""
+        rules = common.load_yaml(Path(__file__).resolve().parents[1] / "config" / "rules.example.yaml")
+        base = "02_FINANCE_AND_TAX"
+        cases = {
+            "/Users/example/Documents/docs/bc/0000000000_000000000000_info_tk01.pdf":
+                f"{base}/07_Pension_and_Social/01_UA",
+            "/Users/example/Documents/bank/medical/0000000000_000000000000_ok5.pdf":
+                f"{base}/07_Pension_and_Social/01_UA",
+            "/Users/example/Documents/docs/bc/pension/social_security_Prilojenie19.pdf":
+                f"{base}/07_Pension_and_Social/02_BG",
+            "/Users/example/Downloads/20250127_IBAN_Report_00000000-0000-0000-0000-000000000000_1.pdf":
+                f"{base}/08_Bank_Account_Details",
+            "/Users/example/Documents/bank/Example_Bank_A/account-statement_2023-08-31.pdf":
+                f"{base}/01_Bank_Statements/01_Example_Bank_A",
+            "/Users/example/Documents/bank/Example_Bank_G/BG12TEST0000000000 - 01.01.2026 - 31.03.2026.pdf":
+                f"{base}/01_Bank_Statements/02_example_bank_g",
+            "/Users/example/Documents/bank/Example_Bank_A/transaction-confirmation-report_en-gb_abcdef.pdf":
+                f"{base}/10_Bank_Account_Documents/01_Example_Bank_A",
+            "/Users/example/Documents/other/invoiceAmazon.pdf":
+                f"{base}/06_Receipts_and_Invoices/02_Amazon",
+        }
+        for path, target in cases.items():
+            with self.subTest(path=path):
+                result = plan.classify_file(path, Path(path).name, rules, {})
+                self.assertEqual(result.target_rel_path, target)
+                self.assertTrue(result.override_learned_route)
+
+        for path in (
+            "/Users/example/Documents/family/0000000000_000000000000_ok5.pdf",
+            "/Users/example/Documents/docs/bc/pension/unknown_pension.pdf",
+            "/Users/example/Documents/family/IBAN_Report_00000000-0000-0000-0000-000000000000_1.pdf",
+            "/Users/example/Documents/docs/delo/Amazon_invoice.pdf",
+            "/Users/example/Downloads/Amazon_employment_contract.pdf",
+            "/Users/example/Documents/bank/Example_Bank_A/account-statement_2023.pdf.asice.zip",
+            "/Users/example/Documents/bank/Example_Bank_A/complaint.pdf",
+        ):
+            with self.subTest(path=path):
+                result = plan.classify_file(path, Path(path).name, rules, {})
+                self.assertFalse(result.override_learned_route)
+
+    def test_tax_rules_use_country_subfolders(self) -> None:
+        """Country-specific tax rules target the unified tax branch."""
+        rules = common.load_yaml(Path(__file__).resolve().parents[1] / "config" / "rules.example.yaml")
+        cases = {
+            "/Users/example/docs/ФОП/return.pdf": "02_FINANCE_AND_TAX/03_Taxes/01_UA",
+            "/Users/example/docs/НАП/return.pdf": "02_FINANCE_AND_TAX/03_Taxes/02_BG",
+        }
+        for path, target in cases.items():
+            with self.subTest(path=path):
+                result = plan.classify_file(path, Path(path).name, rules, {})
+                self.assertEqual(result.target_rel_path, target)
+
+    def test_osbb_rule_requires_both_property_and_association(self) -> None:
+        """Only explicit association documents for the property reach its OSBB folder."""
+        rules = common.load_yaml(Path(__file__).resolve().parents[1] / "config" / "rules.example.yaml")
+        target = "03_PROPERTY_AND_AUTO/01_PropertyA/05_OSMD"
+        for path in ("/example/propertya/ОСББ/протокол.pdf", "/example/propertya/ОСМД/решение.pdf"):
+            result = plan.classify_file(path, Path(path).name, rules, {})
+            self.assertEqual(result.target_rel_path, target)
+            self.assertTrue(result.override_learned_route)
+        for path in (
+            "/example/propertya/ownership.pdf", "/example/propertyb/ОСББ/протокол.pdf",
+            "/example/propertya/ОСББпроект.pdf",
+        ):
+            result = plan.classify_file(path, Path(path).name, rules, {})
+            self.assertNotEqual(result.target_rel_path, target)
+
+    def test_credit_reports_require_specific_export_names_and_location(self) -> None:
+        """Credit reports route by country without capturing other files."""
+        rules = common.load_yaml(Path(__file__).resolve().parents[1] / "config" / "rules.example.yaml")
+        base = "02_FINANCE_AND_TAX/11_Credit_History"
+        cases = {
+            "/Users/example/Documents/bank/credit_bureau2025_score.pdf": "01_UA",
+            "/Users/example/Documents/bank/report_cr_0000000000_00000000.pdf": "01_UA",
+            "/Users/example/Documents/bank/кредитное_бюро довідка copy.pdf": "01_UA",
+            "/Users/example/Documents/bank/example_credit_register.pdf": "02_BG",
+        }
+        for path, country in cases.items():
+            with self.subTest(path=path):
+                result = plan.classify_file(path, Path(path).name, rules, {})
+                self.assertEqual(result.target_rel_path, f"{base}/{country}")
+                self.assertTrue(result.override_learned_route)
+        for path in (
+            "/Users/example/Downloads/credit_bureau2025_score.pdf",
+            "/Users/example/Documents/bank/report_cr_notes.pdf",
+        ):
+            result = plan.classify_file(path, Path(path).name, rules, {})
+            self.assertNotIn(result.target_rel_path, {f"{base}/01_UA", f"{base}/02_BG"})
+
+    def test_Example_Payment_Provider_statement_rule_does_not_match_other_Example_Payment_Provider_documents(self) -> None:
+        """Only recognized Example_Payment_Provider statement exports use the Example_Payment_Provider statement folder."""
+        rules = common.load_yaml(Path(__file__).resolve().parents[1] / "config" / "rules.example.yaml")
+        for name in ("Example_Payment_Provider Statement 06 2024.pdf", "Example_Payment_ProviderStatementApril2026.pdf"):
+            result = plan.classify_file(f"/Users/example/Downloads/{name}", name, rules, {})
+            self.assertEqual(result.target_rel_path, "02_FINANCE_AND_TAX/01_Bank_Statements/03_Example_Payment_Provider")
+        result = plan.classify_file("/Users/example/Downloads/Example_Payment_Provider contract.pdf", "Example_Payment_Provider contract.pdf", rules, {})
+        self.assertNotEqual(result.target_rel_path, "02_FINANCE_AND_TAX/01_Bank_Statements/03_Example_Payment_Provider")
+
+    def test_recovery_code_and_key_dat_are_not_sent_to_llm(self) -> None:
+        """Known recovery-code and key-file names are marked sensitive."""
+        rules = common.load_yaml(Path(__file__).resolve().parents[1] / "config" / "rules.example.yaml")
+        for name in ("FinanzOnline_Wiederherstellungscode.pdf", "Key-6.dat"):
+            with self.subTest(name=name):
+                result = plan.classify_file(f"/Users/example/Documents/bank/{name}", name, rules, {})
+                self.assertEqual(result.security_flag, "never_send_to_llm")
+
+    def test_rule_rejects_non_boolean_learned_route_override(self) -> None:
+        """Misconfigured precedence must not silently change routing."""
+        rules = {"categories": [{
+            "id": "invalid", "patterns": ["example"], "target_rel_path": "identity",
+            "media_class": "document", "override_learned_route": "true",
+        }]}
+        with self.assertRaisesRegex(ValueError, "non-boolean"):
+            plan.classify_file("/example/a.pdf", "a.pdf", rules, {})
+
+
+class ContentReviewReportTests(unittest.TestCase):
+    """Tests for the private vault-wide opaque-name queue."""
+
+    def test_refresh_and_plan_write_private_index_only_report(self) -> None:
+        """Generic applied and planned files are listed without sending content to an LLM."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            conn = db.connect(root / "test.db")
+            self.addCleanup(conn.close)
+            specs = (
+                ("Заява2.pdf", "applied", None, False, "never_send_to_llm"),
+                ("шаблон2.docx", "applied", "pair", False, "normal"),
+                ("Заява.pdf.asice", "applied", "signed", True, "never_send_to_llm"),
+                ("Military_Application.pdf", "applied", None, False, "normal"),
+                ("IMG_1234.jpg", "planned", None, False, "normal"),
+                ("File009.jpg", "duplicate", None, False, "normal"),
+            )
+            for name, status, bundle_id, signed, flag in specs:
+                db.upsert_file_record(conn, db.FileRecord(
+                    source_id="test", source_path=str(root / "source" / name), file_name=name,
+                    ext=Path(name).suffix, size_bytes=1, sha256=name, status=status,
+                    target_rel_path="identity", target_file_name=name,
+                    bundle_id=bundle_id, is_signed_immutable=signed, security_flag=flag,
+                ))
+            with patch.object(common, "get_repo_root", return_value=root):
+                plan.refresh_reports(conn)
+            path = root / "reports" / "plan" / "needs_content_review.csv"
+            with path.open(newline="", encoding="utf-8") as handle:
+                rows = list(csv.DictReader(handle))
+            self.assertEqual(len(rows), 4)
+            self.assertEqual({row["review_kind"] for row in rows}, {"content_review", "bundle", "signed_immutable"})
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn(str(root / "source"), path.read_text())
+            llm = json.loads((root / "reports" / "plan" / "needs_llm.json").read_text())
+            self.assertFalse(any(item["file_name"] == "Заява2.pdf" for item in llm))
+            _build_plan_in_test_root(conn, {}, {"categories": []}, _empty_media_filter(), root)
+            self.assertTrue(path.is_file())
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_report_refuses_to_follow_a_symlink(self) -> None:
+        """Generating the private queue must not overwrite a symlink target."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            target = root / "target.txt"
+            target.write_text("unchanged")
+            link = root / "report.csv"
+            link.symlink_to(target)
+            with self.assertRaises(OSError):
+                plan._write_content_review_csv([], link)
+            self.assertEqual(target.read_text(), "unchanged")
+
+    def test_report_does_not_truncate_a_hard_link_target(self) -> None:
+        """Replacing the generated report does not modify another linked file."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            target = root / "target.txt"
+            target.write_text("unchanged")
+            report = root / "report.csv"
+            os.link(target, report)
+            plan._write_content_review_csv([], report)
+            self.assertEqual(target.read_text(), "unchanged")
+            self.assertEqual(report.read_text(), "id,status,vault_path,review_kind\n")
+
 
 class ApplyDestinationCollisionTests(unittest.TestCase):
     """Tests for `apply._resolve_destination`'s same-name collision handling."""
@@ -303,43 +712,172 @@ class FileNamingTests(unittest.TestCase):
     """Tests for `scripts.core.naming.compute_target_file_name`."""
 
     def test_date_in_file_name_wins_over_created_at_orig(self) -> None:
-        name = naming.compute_target_file_name(
-            "2021-01-02_old_statement.pdf", "02_FINANCE_AND_TAX/01_Bank_Statements", "2023-04-15T10:00:00"
-        )
-        self.assertEqual(name, "2021-01-02__Bank_Statements__old_statement.pdf")
+        name = naming.compute_target_file_name("2021-01-02_old_statement.pdf", "2023-04-15T10:00:00")
+        self.assertEqual(name, "2021-01-02_old_statement.pdf")
 
-    def test_underscored_and_bare_date_formats_are_recognized(self) -> None:
-        underscored = naming.compute_target_file_name("2021_01_02_old.pdf", "02_FINANCE_AND_TAX/01_Bank_Statements", None)
-        bare = naming.compute_target_file_name("20210102_old.pdf", "02_FINANCE_AND_TAX/01_Bank_Statements", None)
-        self.assertEqual(underscored, "2021-01-02__Bank_Statements__old.pdf")
-        self.assertEqual(bare, "2021-01-02__Bank_Statements__old.pdf")
+    def test_every_supported_date_format_is_recognized_and_removed(self) -> None:
+        cases = {
+            "2021_01_02_old.pdf": "2021-01-02_old.pdf",
+            "2021.01.02_old.pdf": "2021-01-02_old.pdf",
+            "20210102_old.pdf": "2021-01-02_old.pdf",
+            "02.01.2021_old.pdf": "2021-01-02_old.pdf",
+            "02_01_2021_old.pdf": "2021-01-02_old.pdf",
+            "old02012021.pdf": "2021-01-02_old.pdf",
+        }
+        for original, expected in cases.items():
+            with self.subTest(original=original):
+                self.assertEqual(naming.compute_target_file_name(original, None), expected)
+
+    def test_day_first_date_beats_an_unrelated_recorded_timestamp(self) -> None:
+        # The real archive had 42 of these: a document dated in its own name,
+        # overridden by an mtime from whenever the file was last touched.
+        name = naming.compute_target_file_name("BgExit25042026.pdf", "2026-09-11T08:00:00")
+        self.assertEqual(name, "2026-04-25_BgExit.pdf")
 
     def test_non_date_digit_run_falls_back_to_created_at_orig(self) -> None:
-        name = naming.compute_target_file_name(
-            "File0012.jpg", "01_IDENTITY_AND_PERSONAL/06_Legal_Case_Files", "2015-09-12T00:00:00"
+        name = naming.compute_target_file_name("File0012.jpg", "2015-09-12T00:00:00")
+        self.assertEqual(name, "2015-09-12_File0012.jpg")
+
+    def test_opaque_names_are_flagged_without_marking_descriptive_names(self) -> None:
+        """Only generic names should enter the local content-review queue."""
+        opaque = (
+            "2022-05-03_заява2.docx", "2022-04-24_Шаблон.docx", "IMG_9654.heic",
+            "Untitled_00000000000000_001.jpg", "12336.pdf", "Document_Scan_01.pdf",
+            "Dovidka_1234.pdf", "2022-05-03_заява2_signed.pdf", "Заява.pdf.asice",
         )
-        self.assertEqual(name, "2015-09-12__Legal_Case_Files__File0012.jpg")
-
-    def test_no_date_anywhere_uses_unknown_date_sentinel(self) -> None:
-        name = naming.compute_target_file_name("2.jpg", "01_IDENTITY_AND_PERSONAL/01_Passports_UA/2ndPass", None)
-        self.assertEqual(name, "0000-00-00__2ndPass__2.jpg")
-
-    def test_category_uses_last_path_segment_without_numeric_prefix(self) -> None:
-        name = naming.compute_target_file_name("doc.pdf", "03_PROPERTY_AND_AUTO/02_Kharkov_Kultura", None)
-        self.assertTrue(name.endswith("__Kharkov_Kultura__doc.pdf"))
-
-    def test_description_is_sanitized_and_truncated(self) -> None:
-        name = naming.compute_target_file_name(
-            "a file / with : weird?? chars " + "x" * 100 + ".pdf", "02_FINANCE_AND_TAX/01_Bank_Statements", None
+        meaningful = (
+            "2022-05-03_Military_Office_Application_Template.pdf",
+            "2013-05-14_Birth_Certificate_Scan_01.jpg",
+            "2015-09-20_Theft_Case_Document_Scan_01.jpg",
+            "scan_of_contract.pdf",
         )
-        description = name.split("__", 2)[2].removesuffix(".pdf")
-        self.assertNotIn("/", description)
-        self.assertNotIn(" ", description)
-        self.assertLessEqual(len(description), 60)
+        for name in opaque:
+            with self.subTest(name=name):
+                self.assertTrue(naming.needs_content_review(name))
+        for name in meaningful:
+            with self.subTest(name=name):
+                self.assertFalse(naming.needs_content_review(name))
+
+    def test_implausibly_old_recorded_date_is_rejected_rather_than_used(self) -> None:
+        name = naming.compute_target_file_name("Answer.pdf", "1979-11-30T07:33:02")
+        self.assertEqual(name, "Answer.pdf")
+
+    def test_no_date_anywhere_yields_a_bare_description(self) -> None:
+        self.assertEqual(naming.compute_target_file_name("2.jpg", None), "2.jpg")
+
+    def test_category_is_not_embedded_in_the_name(self) -> None:
+        name = naming.compute_target_file_name("doc.pdf", "2023-04-15T10:00:00")
+        self.assertEqual(name, "2023-04-15_doc.pdf")
+
+    def test_long_name_is_shortened_from_the_middle_keeping_its_tail(self) -> None:
+        name = naming.compute_target_file_name(f"Protocol_{'x' * 90}_Validation_Report.pdf", None)
+        self.assertLessEqual(len(name), naming.NAME_MAX_CHARS)
+        self.assertLessEqual(len(name.encode("utf-8")), naming.NAME_MAX_BYTES)
+        self.assertTrue(name.startswith("Protocol_"))
+        self.assertTrue(name.endswith("_Validation_Report.pdf"))
+
+    def test_cyrillic_name_respects_the_byte_budget_not_just_the_char_budget(self) -> None:
+        name = naming.compute_target_file_name(f"Додаток_до_протоколу_{'я' * 90}_підпис.pdf", None)
+        self.assertLessEqual(len(name.encode("utf-8")), naming.NAME_MAX_BYTES)
+        self.assertTrue(name.endswith("_підпис.pdf"))
+
+    def test_description_is_sanitized(self) -> None:
+        name = naming.compute_target_file_name("a file (with) weird?? chars #2.pdf", None)
+        self.assertEqual(name, "a_file_with_weird_chars_2.pdf")
 
     def test_stem_with_only_unsafe_characters_yields_file_placeholder(self) -> None:
-        name = naming.compute_target_file_name("???.pdf", "02_FINANCE_AND_TAX/01_Bank_Statements", None)
-        self.assertEqual(name, "0000-00-00__Bank_Statements__file.pdf")
+        self.assertEqual(naming.compute_target_file_name("???.pdf", None), "file.pdf")
+
+    def test_stem_that_is_only_a_date_keeps_just_the_date(self) -> None:
+        self.assertEqual(naming.compute_target_file_name("2021-01-02.pdf", None), "2021-01-02.pdf")
+
+
+class BundleSuffixDetectionTests(unittest.TestCase):
+    """Tests that `bundle.detect_bundles` sees a signature in a compound extension."""
+
+    def test_compound_container_is_detected_as_signed_immutable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            compound = root / "Complaint.pdf.asice.zip"
+            exported = root / "Filing.docx.p7s.signs.pdf"
+            ordinary = root / "notes.zip"
+            for path in (compound, exported, ordinary):
+                path.write_bytes(b"x")
+
+            found = bundle.detect_bundles([compound, exported, ordinary])
+
+        self.assertTrue(found[compound].is_signed_immutable)
+        self.assertTrue(found[exported].is_signed_immutable)
+        self.assertNotIn(ordinary, found)
+
+    def test_detached_signature_still_pairs_with_its_base_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            base = root / "ruling.html"
+            signature = root / "ruling.html.p7s"
+            for path in (base, signature):
+                path.write_bytes(b"x")
+
+            found = bundle.detect_bundles([base, signature])
+
+        self.assertEqual(found[base].bundle_id, found[signature].bundle_id)
+        self.assertEqual(sorted(p.name for p in found[base].members), ["ruling.html", "ruling.html.p7s"])
+
+    def test_mid_name_signature_does_not_absorb_an_unrelated_sibling(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            exported = root / "Answer.p7s.pdf"
+            sibling = root / "Answer.p7s"
+            for path in (exported, sibling):
+                path.write_bytes(b"x")
+
+            found = bundle.detect_bundles([exported, sibling])
+
+        self.assertNotEqual(found[exported].bundle_id, found[sibling].bundle_id)
+        self.assertTrue(found[exported].is_signed_immutable)
+
+
+class SignatureArtifactTests(unittest.TestCase):
+    """Tests for `naming.is_signature_artifact`, the compound-extension guard."""
+
+    def test_compound_signature_extensions_are_recognized(self) -> None:
+        for file_name in (
+            "ruling.html.p7s",
+            "container.asice",
+            "Complaint_Bank.pdf.asice.zip",
+            "Filing_2021.docx.p7s.signs.pdf",
+            "Answer.p7s.pdf",
+        ):
+            with self.subTest(file_name=file_name):
+                self.assertTrue(naming.is_signature_artifact(file_name))
+
+    def test_ordinary_names_are_not_treated_as_signed(self) -> None:
+        for file_name in ("statement.pdf", "photo.jpg", "archive.zip", "notes.p7s.txt.bak"):
+            with self.subTest(file_name=file_name):
+                self.assertEqual(naming.is_signature_artifact(file_name), file_name.endswith(".bak"))
+
+
+class DisambiguationTests(unittest.TestCase):
+    """Tests for `naming.disambiguate` keeping one folder's names unique."""
+
+    def test_free_name_is_returned_unchanged(self) -> None:
+        self.assertEqual(naming.disambiguate("a.pdf", {"b.pdf"}, "/src/a.pdf"), "a.pdf")
+
+    def test_taken_name_gains_a_deterministic_suffix(self) -> None:
+        first = naming.disambiguate("a.pdf", {"a.pdf"}, "/src/one/a.pdf")
+        again = naming.disambiguate("a.pdf", {"a.pdf"}, "/src/one/a.pdf")
+        other = naming.disambiguate("a.pdf", {"a.pdf"}, "/src/two/a.pdf")
+
+        self.assertNotEqual(first, "a.pdf")
+        self.assertTrue(first.endswith(".pdf"))
+        self.assertEqual(first, again)
+        self.assertNotEqual(first, other)
+
+    def test_suffix_does_not_push_the_name_past_the_budget(self) -> None:
+        long_name = naming.compute_target_file_name(f"{'я' * 90}_tail.pdf", None)
+        unique = naming.disambiguate(long_name, {long_name}, "/src/x.pdf")
+        self.assertLessEqual(len(unique.encode("utf-8")), naming.NAME_MAX_BYTES)
+        self.assertNotEqual(unique, long_name)
 
 
 class RenamingIntegrationTests(unittest.TestCase):
@@ -368,7 +906,32 @@ class RenamingIntegrationTests(unittest.TestCase):
             created_at_orig="2023-04-15T10:00:00",
         )
 
-        self.assertEqual(outcome.target_file_name, "2023-04-15__Bank_Statements__statement.pdf")
+        self.assertEqual(outcome.target_file_name, "2023-04-15_statement.pdf")
+
+    def test_compound_signature_extension_is_never_renamed_even_without_the_flag(self) -> None:
+        rules = {
+            "categories": [
+                {
+                    "id": "bank_docs",
+                    "patterns": [r"/bank/"],
+                    "target_rel_path": "02_FINANCE_AND_TAX/01_Bank_Statements",
+                    "media_class": "document",
+                },
+            ],
+            "never_send_to_llm": [],
+            "never_sync_to_onedrive": [],
+        }
+
+        outcome = plan.classify_file(
+            "/Users/example/bank/Complaint_0000.pdf.asice.zip",
+            "Complaint_0000.pdf.asice.zip",
+            rules,
+            _empty_media_filter(),
+            preserve_name=False,
+            created_at_orig="2026-08-08T10:00:00",
+        )
+
+        self.assertEqual(outcome.target_file_name, "Complaint_0000.pdf.asice.zip")
 
     def test_signed_bundle_member_is_never_renamed(self) -> None:
         rules = {
@@ -390,7 +953,7 @@ class RenamingIntegrationTests(unittest.TestCase):
             "ruling.html.p7s",
             rules,
             media_filter,
-            is_signed_immutable=True,
+            preserve_name=True,
             created_at_orig="2023-04-15T10:00:00",
         )
 
@@ -411,11 +974,23 @@ class RenamingIntegrationTests(unittest.TestCase):
         self.assertEqual(needs_llm.target_file_name, "42563.pdf")
         self.assertEqual(excluded.target_file_name, "IMG_1.jpg")
 
+    def test_unclassified_name_is_kept_but_shortened_to_the_budget(self) -> None:
+        rules = {"categories": [], "never_send_to_llm": [], "never_sync_to_onedrive": []}
+        long_name = f"{'я' * 120}_tail.pdf"
+
+        outcome = plan.classify_file(
+            f"/Users/example/Documents/{long_name}", long_name, rules, _empty_media_filter()
+        )
+
+        self.assertEqual(outcome.classification_source, "needs_llm")
+        self.assertLessEqual(len(outcome.target_file_name.encode("utf-8")), naming.NAME_MAX_BYTES)
+        self.assertTrue(outcome.target_file_name.endswith("_tail.pdf"))
+
 
 class BundleConsistencyRenamingTests(unittest.TestCase):
-    """Tests for `plan._enforce_bundle_consistency` recomputing an overridden member's name."""
+    """Tests for `plan._enforce_bundle_consistency` realigning a member's target folder."""
 
-    def test_non_immutable_bundle_member_is_renamed_to_match_its_overridden_target(self) -> None:
+    def test_non_immutable_bundle_member_follows_its_canonical_members_target(self) -> None:
         rules = {
             "categories": [
                 {
@@ -483,14 +1058,125 @@ class BundleConsistencyRenamingTests(unittest.TestCase):
                 )
                 self.assertLess(docx_id, pdf_id)
 
-                plan.build_plan(conn, config, rules, media_filter)
+                _build_plan_in_test_root(conn, config, rules, media_filter, tmp_root)
 
                 pdf_final = next(r for r in db.iter_all(conn) if r.id == pdf_id)
             finally:
                 conn.close()
 
         self.assertEqual(pdf_final.target_rel_path, "02_FINANCE_AND_TAX/01_Bank_Statements")
-        self.assertEqual(pdf_final.target_file_name, "2023-04-15__Bank_Statements__report.pdf")
+        self.assertEqual(pdf_final.target_file_name, "2023-04-15_report.pdf")
+
+
+class UniqueTargetNameTests(unittest.TestCase):
+    """Tests for `plan._enforce_unique_target_names` resolving collisions in the plan itself."""
+
+    def test_two_documents_that_shorten_alike_get_distinct_planned_names(self) -> None:
+        rules = {
+            "categories": [
+                {
+                    "id": "filings",
+                    "patterns": [r"/filings/"],
+                    "target_rel_path": "02_FINANCE_AND_TAX/03_Taxes_UA",
+                    "media_class": "document",
+                },
+            ],
+            "never_send_to_llm": [],
+            "never_sync_to_onedrive": [],
+        }
+        media_filter = _empty_media_filter()
+        shared = "Dodatok_do_protokolu_" + "z" * 70
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            vault_root = tmp_root / "MyVault"
+            vault_root.mkdir()
+            config = {
+                "vault_root": str(vault_root),
+                "db_path": "_META/vault.db",
+                "sources": [],
+                "gdrive_legacy": {"rclone_remote": "gdrive_legacy", "include_shared": False},
+                "sync_targets": {},
+                "dial_api": {"enabled": False, "base_url": "", "model": "", "keychain_service": "DIAL_API_KEY"},
+            }
+
+            conn = db.connect(tmp_root / "test_vault.db")
+            try:
+                for index, suffix in enumerate(("_a.pdf", "_b.pdf", "_c.pdf")):
+                    db.upsert_file_record(
+                        conn,
+                        db.FileRecord(
+                            source_id="work_mac",
+                            source_path=f"/Users/example/filings/{shared}{suffix}",
+                            file_name=f"{shared}{suffix}",
+                            ext="pdf",
+                            size_bytes=100 + index,
+                            sha256=str(index) * 64,
+                            md5=str(index) * 32,
+                            created_at_orig="2023-04-15T10:00:00",
+                        ),
+                    )
+
+                _build_plan_in_test_root(conn, config, rules, media_filter, tmp_root)
+                planned = [r for r in db.iter_all(conn) if r.status == "planned"]
+            finally:
+                conn.close()
+
+        self.assertEqual(len(planned), 3)
+        names = {record.target_file_name for record in planned}
+        self.assertEqual(len(names), 3)
+        for name in names:
+            self.assertLessEqual(len(name), naming.NAME_MAX_CHARS)
+
+
+class PlanInvariantTests(unittest.TestCase):
+    """Tests for `plan._assert_plan_invariants` refusing to emit a broken plan."""
+
+    def _record(self, **overrides: object) -> db.FileRecord:
+        defaults = {
+            "source_id": "work_mac",
+            "source_path": "/Users/example/docs/a.pdf",
+            "file_name": "a.pdf",
+            "ext": "pdf",
+            "size_bytes": 10,
+            "target_rel_path": "02_FINANCE_AND_TAX/03_Taxes_UA",
+            "target_file_name": "2023-01-01_a.pdf",
+            "status": "planned",
+            "id": 1,
+        }
+        return db.FileRecord(**{**defaults, **overrides})
+
+    def test_a_consistent_plan_passes(self) -> None:
+        records = [self._record(), self._record(id=2, target_file_name="2023-01-01_b.pdf")]
+        plan._assert_plan_invariants(records, [".pdf"])
+
+    def test_duplicate_destination_is_rejected(self) -> None:
+        records = [self._record(), self._record(id=2, source_path="/Users/example/other/a.pdf")]
+        with self.assertRaises(plan.PlanInvariantError):
+            plan._assert_plan_invariants(records, [".pdf"])
+
+    def test_two_signed_files_sharing_a_name_are_left_for_apply_to_report(self) -> None:
+        records = [
+            self._record(file_name="x.p7s", target_file_name="x.p7s", is_signed_immutable=True),
+            self._record(
+                id=2,
+                source_path="/Users/example/other/x.p7s",
+                file_name="x.p7s",
+                target_file_name="x.p7s",
+                is_signed_immutable=True,
+            ),
+        ]
+        plan._assert_plan_invariants(records, [".pdf"])
+
+    def test_renamed_signed_file_is_rejected(self) -> None:
+        records = [self._record(file_name="x.pdf.asice.zip", target_file_name="2023-01-01_x_pdf_asice.zip")]
+        with self.assertRaises(plan.PlanInvariantError):
+            plan._assert_plan_invariants(records, [".pdf"])
+
+    def test_document_dropped_as_bulk_media_is_rejected(self) -> None:
+        records = [self._record(status="excluded_media", target_rel_path=None, media_class="regular_media")]
+        with self.assertRaises(plan.PlanInvariantError):
+            plan._assert_plan_invariants(records, [".pdf"])
 
 
 class SystemJunkFilterTests(unittest.TestCase):
@@ -514,7 +1200,7 @@ class SystemJunkFilterTests(unittest.TestCase):
             "categories": [
                 {
                     "id": "passports_ua",
-                    "patterns": [r"2ndPass"],
+                    "patterns": [r"passport"],
                     "target_rel_path": "01_IDENTITY_AND_PERSONAL/01_Passports_UA",
                     "media_class": "document",
                 },
@@ -525,10 +1211,88 @@ class SystemJunkFilterTests(unittest.TestCase):
         media_filter = _empty_media_filter()
         media_filter["system_junk_filenames"] = [".DS_Store"]
 
-        outcome = plan.classify_file("/Users/example/docs/2ndPass/.DS_Store", ".DS_Store", rules, media_filter)
+        outcome = plan.classify_file("/Users/example/docs/passport/.DS_Store", ".DS_Store", rules, media_filter)
 
         self.assertEqual(outcome.media_class, "system_junk")
         self.assertEqual(outcome.classification_source, "excluded_media")
+
+    def test_editor_bookkeeping_files_are_excluded_by_pattern(self) -> None:
+        rules = {
+            "categories": [
+                {
+                    "id": "civil",
+                    "patterns": [r"/docs/"],
+                    "target_rel_path": "01_IDENTITY_AND_PERSONAL/03_Civil_Registry",
+                    "media_class": "document",
+                },
+            ],
+            "never_send_to_llm": [],
+            "never_sync_to_onedrive": [],
+        }
+        media_filter = _empty_media_filter()
+        media_filter["system_junk_filename_patterns"] = [r"^~\$", r"^Backup of ", r"^\.picasa"]
+
+        for file_name in ("~$Template.docx", "Backup of Template.docx", ".picasa.ini"):
+            with self.subTest(file_name=file_name):
+                outcome = plan.classify_file(f"/Users/example/docs/{file_name}", file_name, rules, media_filter)
+                self.assertEqual(outcome.media_class, "system_junk")
+                self.assertIsNone(outcome.target_rel_path)
+
+    def test_unpacked_software_tree_is_excluded_by_path(self) -> None:
+        rules = {"categories": [], "never_send_to_llm": [], "never_sync_to_onedrive": []}
+        media_filter = _empty_media_filter()
+        media_filter["system_junk_path_patterns"] = [r"/mbadolato-iTerm2-Color-Schemes"]
+
+        outcome = plan.classify_file(
+            "/Users/example/Downloads/mbadolato-iTerm2-Color-Schemes-64184d9/README.md",
+            "README.md",
+            rules,
+            media_filter,
+        )
+
+        self.assertEqual(outcome.media_class, "system_junk")
+        self.assertEqual(outcome.classification_source, "excluded_media")
+
+
+class DocumentExtensionGuardTests(unittest.TestCase):
+    """Tests that a document is never dropped as bulk media by a path rule."""
+
+    def test_pdf_in_a_regular_media_source_dir_is_kept_for_classification(self) -> None:
+        rules = {"categories": [], "never_send_to_llm": [], "never_sync_to_onedrive": []}
+        media_filter = _empty_media_filter()
+        media_filter["regular_media_source_dirs"] = ["Downloads"]
+        media_filter["document_extensions"] = [".pdf"]
+
+        kept = plan.classify_file("/Users/example/Downloads/bank_transfer_01.pdf", "bank_transfer_01.pdf", rules, media_filter)
+
+        self.assertEqual(kept.classification_source, "needs_llm")
+        self.assertNotEqual(kept.media_class, "regular_media")
+
+    def test_photo_in_the_same_dir_is_still_excluded(self) -> None:
+        rules = {"categories": [], "never_send_to_llm": [], "never_sync_to_onedrive": []}
+        media_filter = _empty_media_filter()
+        media_filter["regular_media_source_dirs"] = ["Downloads"]
+        media_filter["document_extensions"] = [".pdf"]
+
+        excluded = plan.classify_file("/Users/example/Downloads/holiday.jpg", "holiday.jpg", rules, media_filter)
+
+        self.assertEqual(excluded.media_class, "regular_media")
+        self.assertIsNone(excluded.target_rel_path)
+
+    def test_junk_path_still_wins_over_the_document_guard(self) -> None:
+        rules = {"categories": [], "never_send_to_llm": [], "never_sync_to_onedrive": []}
+        media_filter = _empty_media_filter()
+        media_filter["document_extensions"] = [".md"]
+        media_filter["system_junk_path_patterns"] = [r"/mbadolato-iTerm2-Color-Schemes"]
+
+        outcome = plan.classify_file(
+            "/Users/example/Downloads/mbadolato-iTerm2-Color-Schemes-64184d9/README.md",
+            "README.md",
+            rules,
+            media_filter,
+        )
+
+        self.assertEqual(outcome.media_class, "system_junk")
 
 
 class SecretFilterTests(unittest.TestCase):
@@ -588,7 +1352,7 @@ class SecretFilterTests(unittest.TestCase):
                 )
                 secret_id = db.upsert_file_record(conn, secret_record)
 
-                result = plan.build_plan(conn, config, rules, media_filter)
+                result = _build_plan_in_test_root(conn, config, rules, media_filter, tmp_root)
 
                 with Path(result.needs_llm_json).open("r", encoding="utf-8") as fh:
                     needs_llm_data = json.load(fh)
@@ -660,7 +1424,7 @@ class DialClassifierTests(unittest.TestCase):
                 }
                 with patch("scripts.core.plan.dial_api.classify_needs_llm_batch") as mock_classify:
                     mock_classify.return_value = [canned_suggestion]
-                    result = plan.build_plan(conn, config, rules, media_filter)
+                    result = _build_plan_in_test_root(conn, config, rules, media_filter, tmp_root)
 
                 with Path(result.needs_llm_json).open("r", encoding="utf-8") as fh:
                     needs_llm_data = json.load(fh)
@@ -722,7 +1486,7 @@ class DialClassifierTests(unittest.TestCase):
 
                 with patch("scripts.core.plan.dial_api.classify_needs_llm_batch") as mock_classify:
                     mock_classify.side_effect = plan.dial_api.DialApiError("simulated failure")
-                    result = plan.build_plan(conn, config, rules, media_filter)
+                    result = _build_plan_in_test_root(conn, config, rules, media_filter, tmp_root)
 
                 with Path(result.needs_llm_json).open("r", encoding="utf-8") as fh:
                     needs_llm_data = json.load(fh)
@@ -770,7 +1534,7 @@ class DialClassifierTests(unittest.TestCase):
                 db.upsert_file_record(conn, normal_record)
 
                 with patch("scripts.core.plan.dial_api.classify_needs_llm_batch") as mock_classify:
-                    result = plan.build_plan(conn, config, rules, media_filter)
+                    result = _build_plan_in_test_root(conn, config, rules, media_filter, tmp_root)
             finally:
                 conn.close()
 
@@ -813,15 +1577,12 @@ class DialClassifierTests(unittest.TestCase):
                 db.upsert_file_record(conn, normal_record)
 
                 with patch("scripts.core.plan.dial_api.classify_needs_llm_batch") as mock_classify:
-                    result = plan.build_plan(conn, config, rules, media_filter)
+                    result = _build_plan_in_test_root(conn, config, rules, media_filter, tmp_root)
             finally:
                 conn.close()
 
         mock_classify.assert_not_called()
         self.assertEqual(result.dial_classified, 0)
-        self.assertTrue(Path(result.migration_plan_csv).exists())
-        self.assertTrue(Path(result.needs_llm_json).exists())
-        self.assertTrue(Path(result.taxonomy_diff_yaml).exists())
 
     def test_build_plan_continues_when_dial_api_base_url_is_missing(self) -> None:
         """`dial_api.enabled=True` with no `base_url` must raise `DialApiError`, not crash."""
@@ -866,15 +1627,12 @@ class DialClassifierTests(unittest.TestCase):
                 # Deliberately not mocking `classify_needs_llm_batch` itself: this exercises
                 # the real function so it is the `base_url` validation inside `dial_api.py`
                 # that turns the malformed config into a `DialApiError` for `build_plan` to catch.
-                with patch("scripts.core.dial_api.common.read_keychain_secret", return_value="fake-api-key"):
-                    result = plan.build_plan(conn, config, rules, media_filter)
+                with patch("scripts.core.ai_provider.common.read_keychain_secret", return_value="fake-api-key"):
+                    result = _build_plan_in_test_root(conn, config, rules, media_filter, tmp_root)
             finally:
                 conn.close()
 
         self.assertEqual(result.dial_classified, 0)
-        self.assertTrue(Path(result.migration_plan_csv).exists())
-        self.assertTrue(Path(result.needs_llm_json).exists())
-        self.assertTrue(Path(result.taxonomy_diff_yaml).exists())
 
     def test_build_plan_falls_back_to_default_keychain_service_when_blank(self) -> None:
         """A bare `keychain_service:` key (parsed as None) must fall back to the default, not crash."""
@@ -921,16 +1679,13 @@ class DialClassifierTests(unittest.TestCase):
                 # blank `keychain_service` value into the default service name before it
                 # ever reaches `read_keychain_secret`, instead of passing None through (which
                 # would otherwise crash inside `subprocess.run`, not raise `DialApiError`).
-                with patch("scripts.core.dial_api.common.read_keychain_secret", return_value=None) as mock_read:
-                    result = plan.build_plan(conn, config, rules, media_filter)
+                with patch("scripts.core.ai_provider.common.read_keychain_secret", return_value=None) as mock_read:
+                    result = _build_plan_in_test_root(conn, config, rules, media_filter, tmp_root)
             finally:
                 conn.close()
 
         mock_read.assert_called_once_with(plan.dial_api._DEFAULT_KEYCHAIN_SERVICE)
         self.assertEqual(result.dial_classified, 0)
-        self.assertTrue(Path(result.migration_plan_csv).exists())
-        self.assertTrue(Path(result.needs_llm_json).exists())
-        self.assertTrue(Path(result.taxonomy_diff_yaml).exists())
 
 
 class DatePreservationTests(unittest.TestCase):

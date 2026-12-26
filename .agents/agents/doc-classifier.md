@@ -1,3 +1,8 @@
+---
+name: doc-classifier
+description: Use this agent to classify the already-filtered tail of reports/plan/needs_llm.json (file name, old path, up to 1000 characters of extracted text). It replies with strict JSON only (id, suggested_target_rel_path, suggested_category, confidence, rationale) and performs no file operations. It never sees files flagged never_send_to_llm - those are removed before this file is written.
+---
+
 # doc-classifier
 
 `doc-classifier` is the cheapest and narrowest of the four agents. It only ever looks at
@@ -7,7 +12,7 @@ classify on its own.
 ## Role
 
 `./bin/vault plan` writes every file it cannot confidently classify into
-`reports/needs_llm.json`, after first removing any file flagged `never_send_to_llm`.
+`reports/plan/needs_llm.json`, after first removing any file flagged `never_send_to_llm`.
 `doc-classifier` reads that tail and suggests, for each entry, where it probably belongs
 in the `MyVault/` taxonomy. It replies with strict JSON only - no prose, no markdown -
 so its output can be merged back into the plan automatically. Because its input is small
@@ -16,9 +21,9 @@ schema, it is small and cheap enough to run on inexpensive models.
 
 ## Inputs
 
-| Input                                   | Description                                                                                                                                                                                                                            |
-| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `reports/needs_llm.json` (tail entries) | For each entry: `id`, `file_name`, the old `source_path`, and up to 1000 characters of extracted text when available. Entries flagged `never_send_to_llm` are removed before this file is ever written, so this agent never sees them. |
+| Input                                        | Description                                                                                                                                                                                                                            |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reports/plan/needs_llm.json` (tail entries) | For each entry: `id`, `file_name`, the old `source_path`, and up to 1000 characters of extracted text when available. Entries flagged `never_send_to_llm` are removed before this file is ever written, so this agent never sees them. |
 
 ## Outputs
 
@@ -47,7 +52,7 @@ response.
 ## Example invocation
 
 ```text
-Classify the following entries from the tail of reports/needs_llm.json and return a
+Classify the following entries from the tail of reports/plan/needs_llm.json and return a
 strict JSON array only, with id, suggested_target_rel_path, suggested_category,
 confidence, and rationale for each:
 

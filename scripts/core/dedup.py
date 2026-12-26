@@ -57,7 +57,7 @@ def mark_duplicates(conn: sqlite3.Connection) -> int:
     """
     groups: dict[str, list[db.FileRecord]] = {}
     for record in db.iter_all(conn):
-        if record.sha256 is None:
+        if record.sha256 is None or record.status == "suppressed":
             continue
         groups.setdefault(record.sha256, []).append(record)
 
@@ -65,7 +65,7 @@ def mark_duplicates(conn: sqlite3.Connection) -> int:
     for records in groups.values():
         if len(records) < 2:
             continue
-        canonical = _pick_canonical(records)
+        canonical = _pick_canonical([record for record in records if record.status == "applied"] or records)
         for record in records:
             if record.id == canonical.id or record.status == "applied":
                 continue

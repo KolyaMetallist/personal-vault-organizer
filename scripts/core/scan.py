@@ -16,6 +16,10 @@ from pathlib import Path
 
 from scripts.core import bundle, common, db
 
+# Bundle types whose member is a directory the scan must not descend into:
+# the directory itself is the unit, recorded as one row and copied as one tree.
+_OPAQUE_FOLDER_BUNDLE_TYPES = frozenset({"asice_folder", "opaque_folder"})
+
 
 @dataclass
 class ScanStats:
@@ -120,9 +124,13 @@ def _upsert_and_count(conn: sqlite3.Connection, record: db.FileRecord, stats: Sc
         stats: Stats object to update in place.
     """
     existing = conn.execute(
-        "SELECT 1 FROM files WHERE source_id = ? AND source_path = ?",
+        "SELECT status, sha256, size_bytes FROM files WHERE source_id = ? AND source_path = ?",
         (record.source_id, record.source_path),
     ).fetchone()
+    if existing is not None and existing["status"] == "applied":
+        if (existing["sha256"], existing["size_bytes"]) != (record.sha256, record.size_bytes):
+            stats.errors.append(f"Source changed after apply; keeping the indexed vault copy: {record.source_path}")
+        return
     db.upsert_file_record(conn, record)
     if existing is None:
         stats.files_new += 1
@@ -171,20 +179,24 @@ def _record_file(
     _upsert_and_count(conn, record, stats)
 
 
-def _record_asice_folder(
+def _record_folder_bundle(
     conn: sqlite3.Connection,
     source_id: str,
     path: Path,
     info: bundle.BundleInfo,
     stats: ScanStats,
 ) -> None:
-    """Persist a whole `.asice` folder as one opaque, unhashed entry.
+    """Persist a whole directory as one opaque, unhashed entry.
+
+    Used for a directory that must reach the vault intact rather than as its
+    individual files: a signed `.asice` container, or a DICOM study export
+    whose viewer resolves slices through its own index.
 
     Args:
         conn: Open database connection.
         source_id: Logical source `path` belongs to.
-        path: Root directory of the signed bundle.
-        info: Bundle membership for `path` (always `asice_folder`).
+        path: Root directory of the bundle.
+        info: Bundle membership for `path`.
         stats: Stats object to update in place; errors are appended, never raised.
     """
     try:
@@ -251,9 +263,9 @@ def _scan_dir(
 
         info = bundles.get(child)
 
-        if info is not None and info.bundle_type == "asice_folder":
+        if info is not None and info.bundle_type in _OPAQUE_FOLDER_BUNDLE_TYPES:
             stats.files_seen += 1
-            _record_asice_folder(conn, source_id, child, info, stats)
+            _record_folder_bundle(conn, source_id, child, info, stats)
             continue
 
         if child.is_dir():
@@ -280,6 +292,81 @@ def scan_source(conn: sqlite3.Connection, source_id: str, source_path: Path, con
     stats = ScanStats(source_id=source_id)
     _scan_dir(conn, source_id, source_path, source_path.resolve(), set(), stats)
     return stats
+
+
+def scan_selected_files(
+    conn: sqlite3.Connection, config: dict, source_id: str, paths: list[Path]
+) -> dict[str, ScanStats]:
+    """Scan selected files and their bundle partners within enabled sources.
+
+    All selections are checked before the index is updated. Files inside opaque
+    directory bundles and symlinked paths cannot be selected individually.
+
+    Args:
+        conn: Open database connection.
+        config: Loaded configuration containing enabled sources.
+        source_id: Existing source identifier used for the indexed records.
+        paths: Files to scan; bundle partners are included automatically.
+
+    Returns:
+        Scan statistics keyed by source identifier.
+
+    Raises:
+        ValueError: If a selection or bundle cannot be safely scanned.
+    """
+    roots = [
+        Path(os.path.abspath(Path(entry["path"]).expanduser()))
+        for entry in config.get("sources", [])
+        if entry.get("enabled") and entry["source_id"] == source_id
+    ]
+    if not roots:
+        raise ValueError(f"No enabled source found for {source_id!r}")
+
+    selected: dict[Path, bundle.BundleInfo | None] = {}
+    bundles_by_parent: dict[Path, dict[Path, bundle.BundleInfo]] = {}
+    for raw_path in paths:
+        path = Path(os.path.abspath(raw_path.expanduser()))
+        matching_roots = [root for root in roots if _is_within(path, root)]
+        if not matching_roots:
+            raise ValueError(f"Path is outside enabled sources for {source_id!r}: {path}")
+        root = max(matching_roots, key=lambda item: len(item.parts))
+        current = root
+        for part in path.relative_to(root).parts:
+            current = current / part
+            if current.is_symlink():
+                raise ValueError(f"Symlinked paths cannot be selected: {current}")
+            if current != path and current.is_dir():
+                info = bundle.detect_bundles([current]).get(current)
+                if info and info.bundle_type in _OPAQUE_FOLDER_BUNDLE_TYPES:
+                    raise ValueError(f"Cannot select a file inside an opaque folder bundle: {current}")
+        if not path.is_file():
+            raise ValueError(f"Selected path is not a regular file: {path}")
+
+        if path.parent not in bundles_by_parent:
+            try:
+                children = sorted(path.parent.iterdir(), key=lambda item: item.name)
+                bundles_by_parent[path.parent] = bundle.detect_bundles(children)
+            except OSError as exc:
+                raise ValueError(f"Cannot inspect bundle partners in {path.parent}: {exc}") from exc
+        info = bundles_by_parent[path.parent].get(path)
+        for member in info.members if info else [path]:
+            if member.is_symlink() or not member.is_file():
+                raise ValueError(f"Bundle partner is not a regular non-symlink file: {member}")
+            existing = conn.execute(
+                "SELECT status, bundle_id FROM files WHERE source_id = ? AND source_path = ?",
+                (source_id, str(member)),
+            ).fetchone()
+            if existing is not None and existing["status"] == "applied" and info:
+                if existing["bundle_id"] != info.bundle_id:
+                    raise ValueError(f"Bundle membership changed for an applied file; review required: {member}")
+            selected[member] = info
+
+    stats = ScanStats(source_id=source_id)
+    stats.bundles_detected = len({info.bundle_id for info in selected.values() if info})
+    for path, info in sorted(selected.items()):
+        stats.files_seen += 1
+        _record_file(conn, source_id, path, info, stats)
+    return {source_id: stats}
 
 
 def _empty_stats(source_id: str) -> ScanStats:
