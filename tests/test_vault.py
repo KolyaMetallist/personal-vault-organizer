@@ -31,6 +31,7 @@ from scripts.core import bundle
 from scripts.core import cli
 from scripts.core import common
 from scripts.core import db
+from scripts.core import dedup
 from scripts.core import gdrive_audit
 from scripts.core import naming
 from scripts.core import plan
@@ -588,6 +589,43 @@ class RulesApplicationTests(unittest.TestCase):
         }]}
         with self.assertRaisesRegex(ValueError, "non-boolean"):
             plan.classify_file("/example/a.pdf", "a.pdf", rules, {})
+
+
+class FolderDuplicateTests(unittest.TestCase):
+    """Tests for re-imported directory rows that already exist in the vault."""
+
+    def test_planned_folder_matching_applied_tree_becomes_duplicate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vault = root / "vault"
+            applied = vault / "medical" / "MRI"
+            same = root / "import" / "MRI"
+            changed = root / "other" / "MRI"
+            for folder, slice_text in ((applied, "slice"), (same, "slice"), (changed, "edited")):
+                (folder / "A").mkdir(parents=True)
+                (folder / "DICOMDIR").write_text("index")
+                (folder / "A" / "Z01").write_text(slice_text)
+            (applied / ".DS_Store").write_text("finder")
+            conn = db.connect(root / "index.db")
+            self.addCleanup(conn.close)
+            ids = {}
+            for key, source, status, target in (
+                ("applied", root / "old" / "MRI", "applied", "medical"),
+                ("same", same, "planned", "04_MEDICAL"),
+                ("changed", changed, "planned", "04_MEDICAL"),
+            ):
+                ids[key] = db.upsert_file_record(conn, db.FileRecord(
+                    source_id="test", source_path=str(source), file_name="MRI", ext="",
+                    size_bytes=1, sha256=None, status=status,
+                    target_rel_path=target, target_file_name="MRI",
+                ))
+
+            marked = dedup.mark_duplicate_folders(conn, vault)
+
+            statuses = {record.id: record.status for record in db.iter_all(conn)}
+            self.assertEqual(marked, 1)
+            self.assertEqual(statuses[ids["same"]], "duplicate")
+            self.assertEqual(statuses[ids["changed"]], "planned")
 
 
 class ContentReviewReportTests(unittest.TestCase):

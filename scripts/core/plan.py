@@ -742,6 +742,8 @@ def build_plan(conn: sqlite3.Connection, config: dict, rules: dict, media_filter
             status="excluded_media" if outcome.target_rel_path is None else "planned",
         )
 
+    if config.get("vault_root"):
+        dedup.mark_duplicate_folders(conn, common.get_vault_root(config))
     final_records = list(db.iter_all(conn))
     _supersede_rows_inside_opaque_folders(conn, final_records)
     bundle_count = _enforce_bundle_consistency(conn, final_records)
