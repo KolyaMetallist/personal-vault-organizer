@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-27
+
+### Fixed
+- `plan` deduplication prefers a copy that the media/junk filters keep over an earlier excluded copy of the same content (for example a file in `Downloads` also dropped into `00_INBOX`), and re-plans a copy left as `duplicate` when it becomes canonical.
+- `content-review`/`content-apply` refuse only a vault file that is its own source original; a copy whose original sits in the in-vault `00_INBOX` can now be renamed or moved out of `99_QUARANTINE_AND_REVIEW`.
+
 ## [0.3.1] - 2026-12-27
 
 ### Fixed
@@ -108,7 +114,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Generalized example data and removed machine-specific and organization-specific
   identifiers from published configuration and documentation.
 
-[Unreleased]: https://github.com/KolyaMetallist/personal-vault-organizer/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/KolyaMetallist/personal-vault-organizer/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/KolyaMetallist/personal-vault-organizer/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/KolyaMetallist/personal-vault-organizer/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/KolyaMetallist/personal-vault-organizer/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/KolyaMetallist/personal-vault-organizer/releases/tag/v0.2.0

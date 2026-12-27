@@ -283,6 +283,22 @@ def _ensure_unique_suggestions(entries: list[dict[str, Any]]) -> None:
                 number += 1
 
 
+def _source_is_vault_copy(record: db.FileRecord, vault_path: Path) -> bool:
+    """Tell whether the indexed source original is the vault file itself.
+
+    A source in an in-vault inbox (`00_INBOX`) is a separate file, so renaming
+    or moving its vault copy leaves that original untouched.
+
+    Args:
+        record: Applied database record of the vault copy.
+        vault_path: Current path of the vault copy.
+
+    Returns:
+        True when renaming `vault_path` would rename the source original.
+    """
+    return Path(record.source_path).expanduser().resolve() == vault_path.resolve()
+
+
 def create_review(
     conn: sqlite3.Connection, config: dict, folder: str, report_path: Path, *, content_review: bool = False
 ) -> tuple[int, int, int]:
@@ -335,7 +351,7 @@ def create_review(
             if all(
                 (path := root / record.target_rel_path / record.target_file_name) in scope_files
                 and len(applied.get(path, [])) == 1
-                and not Path(record.source_path).resolve().is_relative_to(root)
+                and not _source_is_vault_copy(record, path)
                 and not bundle.has_pdf_signature_markers(path)
                 for record in records
             )
@@ -344,7 +360,7 @@ def create_review(
             bundle_id for bundle_id, record in duplicate_companions.items()
             if (path := root / record.target_rel_path / record.target_file_name) in scope_files
             and len(applied.get(path, [])) == 1
-            and not Path(record.source_path).resolve().is_relative_to(root)
+            and not _source_is_vault_copy(record, path)
             and not bundle.has_pdf_signature_markers(path)
         )
         files = [
@@ -355,7 +371,7 @@ def create_review(
             and not naming.is_signature_artifact(path.name)
             and not bundle.is_signed_adoc(path)
             and not bundle.has_pdf_signature_markers(path)
-            and not Path(applied[path][0].source_path).resolve().is_relative_to(root)
+            and not _source_is_vault_copy(applied[path][0], path)
         ]
         if not files:
             raise PassportReviewError("No eligible indexed, unsigned files in this folder")
@@ -379,8 +395,8 @@ def create_review(
             error = "Unsupported or signed file; left unchanged"
         elif len(rows) != 1:
             error = "File does not have exactly one applied database record"
-        elif Path(rows[0].source_path).resolve().is_relative_to(root):
-            error = "Indexed source is inside the vault; original must not be renamed"
+        elif _source_is_vault_copy(rows[0], path):
+            error = "Indexed source is this vault file; original must not be renamed"
         else:
             error = result.get("error")
         entries.append({
@@ -637,8 +653,8 @@ def apply_review(
             or Path(record.target_rel_path) / record.target_file_name != current_rel
         ):
             raise PassportReviewError(f"Database record no longer matches reviewed file: {current_rel}")
-        if Path(record.source_path).expanduser().resolve().is_relative_to(root):
-            raise PassportReviewError(f"Refusing to rename a source original inside the vault: {current_rel}")
+        if _source_is_vault_copy(record, root / current_rel):
+            raise PassportReviewError(f"Refusing to rename a vault file that is its own source original: {current_rel}")
         if content_review and suggested_name != current_rel.name:
             if naming.fit_to_budget(suggested_name) != suggested_name:
                 raise PassportReviewError(f"Suggested name exceeds naming limits: {suggested_name}")

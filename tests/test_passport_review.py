@@ -156,6 +156,31 @@ class PassportReviewTests(unittest.TestCase):
         entries = json.loads(report.read_text())["entries"]
         self.assertEqual([Path(entry["current_path"]).name for entry in entries], ["letter.pdf"])
 
+    def test_content_review_accepts_inbox_source_but_not_a_self_sourced_vault_file(self) -> None:
+        """A copy whose original sits in the vault inbox is reviewable; a file that is its own source is not."""
+        inbox = self.vault / "00_INBOX"
+        inbox.mkdir()
+        for name, source_dir in (("from_inbox.html", inbox), ("self_sourced.pdf", self.folder)):
+            copy_path = self.folder / name
+            copy_path.write_bytes(name.encode())
+            if source_dir is inbox:
+                (inbox / name).write_bytes(name.encode())
+            db.upsert_file_record(self.conn, db.FileRecord(
+                source_id="inbox",
+                source_path=str(source_dir / name),
+                file_name=name,
+                ext=copy_path.suffix,
+                size_bytes=copy_path.stat().st_size,
+                sha256=common.sha256_file(copy_path),
+                target_rel_path="identity/passport",
+                target_file_name=name,
+                status="applied",
+            ))
+        report = self.base / "content.json"
+        passport_review.create_review(self.conn, self.config, "identity/passport", report, content_review=True)
+        entries = json.loads(report.read_text())["entries"]
+        self.assertEqual([Path(entry["current_path"]).name for entry in entries], ["from_inbox.html"])
+
     def test_stale_content_review_rejects_new_signed_adoc(self) -> None:
         """A stale manifest cannot apply to a file that became a signed container."""
         path = self.folder / "letter.adoc"

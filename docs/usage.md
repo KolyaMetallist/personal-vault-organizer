@@ -210,6 +210,11 @@ are not copied. Move originals to the Trash rather than deleting them, then set
 not report missing paths. Applied rows, tombstones and directory records stay in
 the index, so later `plan` runs keep their state.
 
+To keep a file that the media filter excluded, for example an HTML report in
+`Downloads`, copy it into `MyVault/00_INBOX/` and run `intake`, then `apply`.
+The kept copy wins over the excluded one with the same content; move it out of
+`99_QUARANTINE_AND_REVIEW` with `content-review` and `content-apply`.
+
 ## Recover the index
 
 After a legacy replan that reset applied rows, `recover-index` takes the

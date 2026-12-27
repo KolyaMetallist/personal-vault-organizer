@@ -1,15 +1,17 @@
 """Content-based duplicate detection across every scanned source.
 
 Duplicates are identified purely by the SHA-256 computed once per file during
-`scan`; nothing here reads file contents again. Within a duplicate group, the
-earliest-created copy is canonical and is never modified by this module -
-every other member may be marked `duplicate`, except one that has already
-been copied into the vault (`status == "applied"`), which is never touched.
+`scan`; nothing here reads file contents again. Within a duplicate group, a
+copy already in the vault (`status == "applied"`) is canonical; otherwise a
+copy outside the media/junk filters beats an excluded one, then the
+earliest-created copy wins. Every other member may be marked `duplicate`,
+except an applied copy, which is never touched.
 """
 
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from datetime import datetime
 
 from scripts.core import db
@@ -33,24 +35,43 @@ def _parse_created_at(value: str | None) -> datetime:
         return datetime.max
 
 
-def _pick_canonical(records: list[db.FileRecord]) -> db.FileRecord:
-    """Pick the canonical record of a same-sha256 group: earliest `created_at_orig` wins.
+def _never_excluded(_record: db.FileRecord) -> bool:
+    """Default exclusion predicate: treat every copy as eligible for the vault."""
+    return False
+
+
+def _pick_canonical(
+    records: list[db.FileRecord], is_excluded: Callable[[db.FileRecord], bool] = _never_excluded
+) -> db.FileRecord:
+    """Pick the canonical record of a same-sha256 group.
 
     Args:
         records: Records sharing one sha256 value; must be non-empty.
+        is_excluded: Returns True for a copy the media/junk filters keep out of
+            the vault, so that a kept copy of the same content wins over it.
 
     Returns:
-        The record to keep as canonical. Ties are broken by the lowest row
-        id, so the choice is stable across repeated calls.
+        The record to keep as canonical: a non-excluded copy first, then the
+        earliest `created_at_orig`. Ties are broken by the lowest row id, so the
+        choice is stable across repeated calls.
     """
-    return min(records, key=lambda record: (_parse_created_at(record.created_at_orig), record.id))
+    return min(
+        records,
+        key=lambda record: (is_excluded(record), _parse_created_at(record.created_at_orig), record.id),
+    )
 
 
-def mark_duplicates(conn: sqlite3.Connection) -> int:
+def mark_duplicates(
+    conn: sqlite3.Connection, is_excluded: Callable[[db.FileRecord], bool] = _never_excluded
+) -> int:
     """Mark every non-canonical member of each sha256 group as `duplicate`.
+
+    A canonical copy left as `duplicate` by an earlier run (when another copy
+    was canonical) is reset to `scanned`, so the planner classifies it again.
 
     Args:
         conn: Open database connection.
+        is_excluded: See `_pick_canonical`.
 
     Returns:
         Number of rows set to `duplicate` by this call.
@@ -65,7 +86,11 @@ def mark_duplicates(conn: sqlite3.Connection) -> int:
     for records in groups.values():
         if len(records) < 2:
             continue
-        canonical = _pick_canonical([record for record in records if record.status == "applied"] or records)
+        canonical = _pick_canonical(
+            [record for record in records if record.status == "applied"] or records, is_excluded
+        )
+        if canonical.status == "duplicate":
+            db.update_fields(conn, canonical.id, status="scanned")
         for record in records:
             if record.id == canonical.id or record.status == "applied":
                 continue

@@ -695,7 +695,11 @@ def build_plan(conn: sqlite3.Connection, config: dict, rules: dict, media_filter
 
     db.suppress_deleted_content(conn)
     conn.commit()
-    dedup.mark_duplicates(conn)
+    dedup.mark_duplicates(
+        conn,
+        lambda record: classify_file(record.source_path, record.file_name, rules, media_filter).target_rel_path
+        is None,
+    )
     folder_aliases = db.load_folder_aliases(conn)
     learned_routes = _learned_source_routes(db.iter_all(conn, status="applied"))
 

@@ -1294,6 +1294,41 @@ class DocumentExtensionGuardTests(unittest.TestCase):
 
         self.assertEqual(outcome.media_class, "system_junk")
 
+    def test_kept_copy_wins_over_an_earlier_excluded_copy_of_the_same_content(self) -> None:
+        rules = {"categories": [], "never_send_to_llm": [], "never_sync_to_onedrive": []}
+        media_filter = _empty_media_filter()
+        media_filter["regular_media_source_dirs"] = ["Downloads"]
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            conn = db.connect(tmp_root / "test_vault.db")
+            try:
+                for source_path, created_at, status in (
+                    ("/Users/example/Downloads/report.html", "2026-01-01T10:00:00", "excluded_media"),
+                    ("/Users/example/MyVault/00_INBOX/report.html", "2026-01-02T10:00:00", "duplicate"),
+                ):
+                    db.upsert_file_record(
+                        conn,
+                        db.FileRecord(
+                            source_id="inbox",
+                            source_path=source_path,
+                            file_name="report.html",
+                            ext="html",
+                            size_bytes=100,
+                            sha256="a" * 64,
+                            md5="a" * 32,
+                            created_at_orig=created_at,
+                            status=status,
+                        ),
+                    )
+
+                _build_plan_in_test_root(conn, {}, rules, media_filter, tmp_root)
+                statuses = {Path(r.source_path).parent.name: r.status for r in db.iter_all(conn)}
+            finally:
+                conn.close()
+
+        self.assertEqual(statuses, {"Downloads": "duplicate", "00_INBOX": "planned"})
+
 
 class SecretFilterTests(unittest.TestCase):
     """Tests for the `never_send_to_llm` / `never_sync_to_onedrive` security-flag contract."""
