@@ -29,6 +29,10 @@ Every `.command` shortcut in `scripts/shortcuts/` is a thin wrapper around
 ./bin/vault status
 ```
 
+The `ext250` sync target checks file contents and does not preserve POSIX
+permission bits, which avoids false re-transfers on external filesystems such
+as ExFAT.
+
 ## Scan selected files
 
 To scan particular files without scanning all paths that share a source ID,

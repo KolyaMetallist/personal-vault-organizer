@@ -378,7 +378,7 @@ def _sync_target_unchecked(
         if not mount_path.exists():
             return _skip(target, "ext250 not mounted")
         dest = mount_path / "PersonalVault_v1"
-        cmd = ["rsync", "-av"]
+        cmd = ["rsync", "-av", "--checksum", "--no-perms"]
         if not execute:
             cmd.append("--dry-run")
         cmd.extend([f"{vault_root}/", f"{dest}/"])

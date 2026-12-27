@@ -330,6 +330,18 @@ class SyncSecurityRegressionTests(unittest.TestCase):
         self.assertNotIn("--ignore-case", cmd)
         self.assertNotIn("--exclude-from", cmd)
 
+    def test_ext250_sync_checks_content_without_preserving_posix_permissions(self) -> None:
+        mount_path = self.root / "external"
+        mount_path.mkdir()
+        config = {**self.config, "sync_targets": {"ext250": {"mount_path": str(mount_path)}}}
+        result = sync.SyncResult("ext250", False, 0, None, self.root / "sync.log", 0)
+        with patch.object(sync, "_run_sync_command", return_value=result) as run:
+            sync.sync_target(config, "ext250")
+        cmd = run.call_args.args[1]
+        self.assertIn("--checksum", cmd)
+        self.assertIn("--no-perms", cmd)
+        self.assertIn("--dry-run", cmd)
+
 
 if __name__ == "__main__":
     unittest.main()
