@@ -61,24 +61,27 @@ sync_targets:
     user: "changeme"
     remote_path: "/volume1/Backups/PersonalVault_v1"
 
-# Optional AI provider configuration for `vault plan` and `vault content-review --recognize --dial`.
-# Use `dial_api:` (below) for DIAL, or `ai_api:` for any OpenAI-compatible API
-# (OpenAI, OpenRouter, LiteLLM, vLLM, Ollama, Gemini OpenAI endpoint, etc.).
+# Optional AI provider for `vault plan`, `vault intake`, and `content-review --recognize`.
+# Use provider `dial` or `openai_compatible` for supported OpenAI-style APIs.
+# Configure and enable explicitly: requests can send eligible personal data to the provider.
 # Secrets are read from macOS Keychain (`keychain_service`) or an env var (`api_key_env`).
-dial_api:
+ai_api:
+  provider: "dial"
   enabled: false
   base_url: "https://your-dial-proxy.example.com"
   model: "claude-haiku-5-5"
   keychain_service: "DIAL_API_KEY"
 
-# Generic alternative (takes precedence over `dial_api` when present):
+# OpenAI-compatible alternative (replace the block above):
 # ai_api:
-#   provider: "openai_compatible"   # or "dial"
+#   provider: "openai_compatible"
 #   enabled: false
 #   base_url: "https://api.example.com"
 #   model: "gpt-4o-mini"
 #   api_key_env: "OPENAI_API_KEY"
 #   timeout_seconds: 120
+#
+# Legacy `dial_api:` configurations remain supported; `ai_api:` takes precedence.
 
 # Optional overrides for `vault content-review --recognize`.
 # recognition:

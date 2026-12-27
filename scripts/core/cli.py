@@ -58,11 +58,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
     plan_parser = subparsers.add_parser("plan", help="Build the migration plan and reports.")
     plan_parser.add_argument(
-        "--dial",
+        "--ai", "--dial",
+        dest="dial",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Force the optional DIAL batch classifier on (--dial) or off (--no-dial) for "
-        "this run only, overriding dial_api.enabled from config.",
+        help="Enable or disable the configured AI classifier for this run; --dial is a legacy alias.",
     )
 
     apply_parser = subparsers.add_parser("apply", help="Lay files out under the vault root.")
@@ -83,23 +83,25 @@ def _build_parser() -> argparse.ArgumentParser:
         "--execute", action="store_true", help="Without this flag, validate and print a dry-run summary."
     )
     review_parser = subparsers.add_parser("content-review", help="Prepare a private manifest for semantic renames.")
-    review_parser.add_argument("--folder", help="Folder relative to the vault root (required unless --retry-dial).")
+    review_parser.add_argument("--folder", help="Folder relative to the vault root (required unless --retry-ai).")
     review_parser.add_argument("--report", required=True, help="Path for a new private JSON report.")
     review_parser.add_argument(
         "--recognize",
         action="store_true",
-        help="Run layered local recognition and (when enabled) DIAL vision into <report-stem>-recognition.json.",
+        help="Run layered local recognition and, when enabled, AI vision into <report-stem>-recognition.json.",
     )
     review_parser.add_argument(
-        "--dial",
+        "--ai", "--dial",
+        dest="dial",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Force DIAL vision on (--dial) or off (--no-dial) during --recognize.",
+        help="Enable or disable the configured AI provider during --recognize; --dial is a legacy alias.",
     )
     review_parser.add_argument(
-        "--retry-dial",
+        "--retry-ai", "--retry-dial",
+        dest="retry_dial",
         action="store_true",
-        help="Re-run DIAL one file at a time only for failed items of an existing <report-stem>-recognition.json.",
+        help="Retry failed AI items in an existing recognition report; --retry-dial is a legacy alias.",
     )
     review_apply_parser = subparsers.add_parser("content-apply", help="Apply reviewed semantic names to vault copies.")
     review_apply_parser.add_argument("--report", required=True, help="Private JSON report to apply.")
@@ -177,11 +179,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
     intake_parser = subparsers.add_parser("intake", help="Incrementally scan and plan new inbox files.")
     intake_parser.add_argument(
-        "--dial",
+        "--ai", "--dial",
+        dest="dial",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Force the optional DIAL batch classifier on (--dial) or off (--no-dial) for "
-        "this run only, overriding dial_api.enabled from config.",
+        help="Enable or disable the configured AI classifier for this run; --dial is a legacy alias.",
     )
     subparsers.add_parser("status", help="Print a summary of the vault database.")
     usage_parser = subparsers.add_parser("dial-usage", help="Save a private DIAL limits and usage snapshot.")
@@ -286,30 +288,29 @@ def cmd_gdrive_audit(args: argparse.Namespace, config: dict, conn: sqlite3.Conne
 
 
 def _config_with_dial_override(config: dict, override: bool | None) -> dict:
-    """Return `config` with `dial_api.enabled` forced to `override` for one CLI invocation.
+    """Override the active AI configuration for one CLI invocation.
 
     Args:
         config: Loaded configuration.
-        override: `True`/`False` to force the DIAL batch classifier on or off for
-            this run only, or `None` to leave `dial_api.enabled` as configured.
+        override: `True`/`False` to enable or disable AI, or `None` to keep the configured value.
 
     Returns:
-        `config` unchanged when `override` is None; otherwise a shallow copy with
-        `dial_api` also shallow-copied and `enabled` set to `override`, so the
-        caller's own config dict is never mutated.
+        The original config when override is None; otherwise a copy with the active
+        `ai_api` or legacy `dial_api` block copied and `enabled` overridden.
     """
     if override is None:
         return config
-    dial_config = dict(config.get("dial_api") or {})
-    dial_config["enabled"] = override
-    return {**config, "dial_api": dial_config}
+    key = "ai_api" if isinstance(config.get("ai_api"), dict) else "dial_api"
+    provider_config = dict(config.get(key) or {})
+    provider_config["enabled"] = override
+    return {**config, key: provider_config}
 
 
 def cmd_plan(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
     """Handle `vault plan`.
 
     Args:
-        args: Parsed CLI arguments; `args.dial` overrides `dial_api.enabled` for
+        args: Parsed CLI arguments; `args.dial` overrides the active provider's `enabled` setting for
             this run only when it is True or False, or leaves it as configured
             when None.
         config: Loaded configuration.
@@ -393,7 +394,7 @@ def _run_content_recognition(
         conn: Open vault database connection.
         config: Loaded vault configuration.
         report_path: Newly written content-review manifest.
-        dial_override: Explicit `--dial`/`--no-dial` override, or None.
+        dial_override: Explicit `--ai`/`--no-ai` override, or None.
 
     Returns:
         Path to the written private `<report-stem>-recognition.json` file (`0600`).
@@ -458,7 +459,7 @@ def cmd_passport_review(args: argparse.Namespace, config: dict, conn: sqlite3.Co
     report_path = Path(args.report)
     if is_content and getattr(args, "retry_dial", False):
         if args.folder or args.recognize:
-            print("--retry-dial works on an existing report; omit --folder and --recognize.", file=sys.stderr)
+            print("--retry-ai works on an existing report; omit --folder and --recognize.", file=sys.stderr)
             return 2
         return _retry_content_dial(report_path, config)
     if not args.folder:
@@ -786,7 +787,7 @@ def cmd_intake(args: argparse.Namespace, config: dict, conn: sqlite3.Connection)
     """Handle `vault intake`: scan inbox-like locations, then re-plan.
 
     Args:
-        args: Parsed CLI arguments; `args.dial` overrides `dial_api.enabled` for
+        args: Parsed CLI arguments; `args.dial` overrides the active provider's `enabled` setting for
             this run only when it is True or False, or leaves it as configured
             when None.
         config: Loaded configuration.

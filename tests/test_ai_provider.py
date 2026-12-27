@@ -6,7 +6,7 @@ import os
 import unittest
 from unittest import mock
 
-from scripts.core import ai_provider, common
+from scripts.core import ai_provider, cli, common
 
 
 class AIProviderTests(unittest.TestCase):
@@ -78,6 +78,34 @@ class AIProviderTests(unittest.TestCase):
             self.assertRaises(ai_provider.AIProviderError),
         ):
             provider._endpoint_and_headers()
+
+    def test_cli_ai_flags_override_active_provider_and_preserve_legacy_aliases(self) -> None:
+        """All AI flags override the selected provider without mutating config."""
+        parser = cli._build_parser()
+        for config in (
+            {"dial_api": {"enabled": True}},
+            {"dial_api": {"enabled": True}, "ai_api": {"provider": "openai_compatible", "enabled": True}},
+            {"dial_api": {"enabled": True}, "ai_api": {"provider": "dial", "enabled": False}},
+        ):
+            original_enabled = ai_provider.is_enabled(config)
+            for command in ("plan", "intake", "content-review"):
+                base = [command] + (["--report", "review.json"] if command == "content-review" else [])
+                for flag, expected in (("--ai", True), ("--no-ai", False), ("--dial", True), ("--no-dial", False)):
+                    with self.subTest(config=config, command=command, flag=flag):
+                        args = parser.parse_args([*base, flag])
+                        effective = cli._config_with_dial_override(config, args.dial)
+                        self.assertEqual(ai_provider.is_enabled(effective), expected)
+                        self.assertEqual(ai_provider.is_enabled(config), original_enabled)
+                args = parser.parse_args(base)
+                self.assertIsNone(args.dial)
+                self.assertIs(cli._config_with_dial_override(config, args.dial), config)
+
+    def test_retry_ai_and_legacy_retry_dial_are_aliases(self) -> None:
+        parser = cli._build_parser()
+        for flag in ("--retry-ai", "--retry-dial"):
+            with self.subTest(flag=flag):
+                args = parser.parse_args(["content-review", "--report", "review.json", flag])
+                self.assertTrue(args.retry_dial)
 
 
 if __name__ == "__main__":

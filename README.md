@@ -42,8 +42,8 @@ wrappers in `scripts/shortcuts/`.
 - **Zero data loss.** Originals are only cloned or copied, never moved, renamed
   or deleted.
 - **Dry-run by default.** Every command that writes needs an explicit `--execute`.
-- **Recognition with DIAL.** Local OCR and metadata extraction run first; EPAM DIAL
-  vision fills the gaps.
+- **Configurable AI recognition.** Local OCR and metadata extraction run first;
+  EPAM DIAL or a compatible configured AI provider can help classify eligible files.
 - **Multi-harness.** Claude Code, GitHub Copilot and Google Antigravity share one
   set of rules, skills and agents.
 
@@ -124,6 +124,32 @@ Run as needed, alongside the steps above:
 # that arrived after the initial migration.
 ./scripts/shortcuts/04_intake_new_files.command
 ```
+
+## 📥 Adding new files
+
+Save a new file in `Downloads` or `MyVault/00_INBOX/`, then run:
+
+```bash
+./bin/vault intake             # scan inboxes and rebuild the plan; uses configured AI setting
+./bin/vault apply              # dry-run; review all pending rows in reports/plan/migration_plan.csv
+./bin/vault apply --execute    # copy the reviewed plan into MyVault
+./bin/vault docs               # regenerate folder READMEs and 00_CATALOG_INDEX.html
+./bin/vault sync --target ext250              # backup dry-run
+./bin/vault sync --target ext250 --execute    # back up after reviewing
+```
+
+`intake` updates the index and plan but does not file documents; `apply` copies
+them and leaves the originals in place, including any file placed in `00_INBOX`.
+Do not put files directly into a final vault category expecting the index or
+catalog to update automatically. Use the review/apply workflows to move or
+rename indexed vault files.
+
+The configured AI provider is used when `ai_api.enabled` is true (legacy
+`dial_api.enabled` is also supported); `--ai` and `--no-ai` override it for one
+run. AI requests may send eligible file names, paths and extracted text to the
+provider. Files flagged `never_send_to_llm` stay local. More details, including
+Google Drive staging and AI settings: [Usage](docs/usage.md) and
+[Safety and DIAL](docs/safety_and_dial.md).
 
 ## 🧰 Command cheat sheet
 

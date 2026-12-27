@@ -4,24 +4,24 @@ description: Review a vault folder by content and safely apply descriptive date-
 ---
 
 1. From the repository root, create a private review manifest for one vault folder.
-   Prefer `--recognize --dial` so local Python/OCR tools and DIAL API handle
-   recognition before the assistant reads any files (files flagged `never_send_to_llm`
-   are never sent to DIAL):
-   `./bin/vault content-review --folder '<vault-relative-folder>' --report reports/content-review-YYYYMMDD.json --recognize --dial`.
-   Pass `--no-dial` to run only local extraction. Use a new report name. For Ukrainian
+   Prefer `--recognize` so local Python/OCR tools and the configured AI provider,
+   when enabled, handle recognition before the assistant reads files (files flagged
+   `never_send_to_llm` are never sent to the provider):
+   `./bin/vault content-review --folder '<vault-relative-folder>' --report reports/content-review-YYYYMMDD.json --recognize`.
+   Pass `--no-ai` to run only local extraction. Use a new report name. For Ukrainian
    passports, use [the passport workflow](../vault-passport-review/SKILL.md) to prefill
-   proposals with local OCR (and fall back to `content-review --recognize --dial` for
+   proposals with local OCR (and fall back to `content-review --recognize` for
    ambiguous non-`never_send_to_llm` scans).
    The private `reports/plan/needs_content_review.csv` flags generic names across the
    index; it is a heuristic queue, not proof that other names are meaningful.
 2. Inspect the private sibling `<report-stem>-recognition.json` (`0600`). Local
    extraction (PDF/Office text layer, EXIF/exiftool metadata, QR/barcodes, MRZ,
    perceptual hashes for grouping duplicate/resized photos, and Tesseract/RapidOCR/
-   Apple Vision OCR) runs first; DIAL vision + text then classifies every
+   Apple Vision OCR) runs first; the configured AI vision + text then classifies every
    eligible file that is not flagged `never_send_to_llm` (recovery codes, keys, and
    other restricted secrets must stay local-only). Visually identical images reuse
-   the first DIAL result (`dial_reused_from`) to save tokens. Only open and inspect
-   files flagged `needs_agent_review` (low confidence, missing text/image, or DIAL
+   the first AI result (`dial_reused_from`) to save tokens. Only open and inspect
+   files flagged `needs_agent_review` (low confidence, missing text/image, or AI
    error) directly with the assistant. If content is unclear or unavailable, leave
    the name unchanged and flag it for human review. For archives,
    compare every regular payload member by SHA-256 to separately indexed files outside
@@ -36,7 +36,7 @@ description: Review a vault folder by content and safely apply descriptive date-
 3. Update only `suggested_file_name`, `suggested_folder` (vault-relative folder to move
    a file into, e.g. out of `99_QUARANTINE_AND_REVIEW`; `null` keeps it in place) and,
    for a verified folder rename, `suggested_folder_name`. Moves and folder renames go
-   in separate reports. `reports/plan/needs_llm.json` lists quarantined files and any DIAL
+   in separate reports. `reports/plan/needs_llm.json` lists quarantined files and any AI
    suggestions for them. Use `YYYY-MM-DD_ShortDescription.ext` with the manifest's
    `date_prefix`, or `ShortDescription.ext` if no reliable date exists. When the content
    proves a different document date (e.g. the prefix is a scan date), set the entry's
@@ -51,8 +51,8 @@ description: Review a vault folder by content and safely apply descriptive date-
    `config/routes/<area>.yaml` (format: `config/routes.example.yaml`) and run
    `./bin/vault content-plan --report <report> --routes <yaml> [--recognition <recognition-json>]`;
    check the printed plan, then add `--write`. Do not write one-off Python scripts
-   for this. If DIAL calls failed (for example HTTP 429), run
-   `./bin/vault content-review --report <review-json> --retry-dial` before planning.
+   for this. If AI calls failed (for example HTTP 429), run
+   `./bin/vault content-review --report <review-json> --retry-ai` before planning.
    Where a topic spans countries, prefer `01_UA`, `02_BG` and `03_AT` country
    subfolders when the country is supported by evidence; do not guess the country
    of ambiguous files or split an existing case or protected bundle.

@@ -5,6 +5,9 @@ Every `.command` shortcut in `scripts/shortcuts/` is a thin wrapper around
 [`AGENTS.md`](../AGENTS.md); this page explains the workflows.
 
 - [Core commands](#core-commands)
+- [Adding new files](#adding-new-files)
+- [AI provider](#ai-provider)
+- [Selected Google Drive folders](#selected-google-drive-folders)
 - [Scan selected files](#scan-selected-files)
 - [Review and rename vault copies](#review-and-rename-vault-copies)
 - [Protected and signed files](#protected-and-signed-files)
@@ -33,6 +36,59 @@ The `ext250` sync target checks file contents and does not preserve POSIX
 permission bits, which avoids false re-transfers on external filesystems such
 as ExFAT.
 
+## Adding new files
+
+Place incoming documents in `~/Downloads` or `<vault_root>/00_INBOX`, then:
+
+```bash
+./bin/vault intake
+./bin/vault apply              # dry-run: inspect every pending row, including prior runs
+./bin/vault apply --execute    # only after reviewing the plan
+./bin/vault docs
+./bin/vault sync --target ext250
+./bin/vault sync --target ext250 --execute  # only after reviewing the dry-run
+```
+
+`intake` scans the configured inbox paths, updates the index and rebuilds the
+plan; it does not copy files to their final destinations. `apply` copies the
+reviewed planned files, without removing originals, and `docs` refreshes the
+folder READMEs and catalog. Media filters can exclude files; inspect the plan
+and excluded-media report before retiring originals. Applied vault copies
+should be moved or renamed through the review/apply commands, not manually.
+Files dropped straight into a final category are not automatically indexed.
+
+Default inboxes are `~/Downloads`, `<vault_root>/00_INBOX`, and
+`<vault_root>/00_Inbox_Staging/from_gdrive_legacy` when those paths exist.
+An explicit `inbox_paths` list replaces those defaults.
+
+## AI provider
+
+Configure `ai_api` in `config/config.local.yaml`; `provider: dial` uses EPAM
+DIAL, while `provider: openai_compatible` uses a supported OpenAI-style API.
+See `config/config.local.example.yaml`. Existing `dial_api` settings continue
+to work; `ai_api` takes precedence when both blocks exist.
+
+`plan`, `intake`, and `content-review --recognize` follow the configured
+`enabled` value. Use `--ai` or `--no-ai` to override it for a single run;
+`--dial` and `--no-dial` remain compatible aliases. The example configuration
+is disabled until configured, while a local configuration can enable AI by
+default. Eligible filenames, source paths and text excerpts can be sent to the
+configured provider; recognition can also send images. Rules marked
+`never_send_to_llm` must remain local.
+
+## Selected Google Drive folders
+
+`gdrive-audit` walks the whole configured remote. For selected folders, copy
+only the chosen paths into a subfolder of `<vault_root>/00_INBOX` and use the
+intake workflow above. Preserve the originals until every item is accounted for;
+Google-native documents, shortcuts, versions and sharing need separate review.
+The older `<vault_root>/00_Inbox_Staging/from_gdrive_legacy` path is a separate,
+optional staging location used by `gdrive-audit --download-unique`; it is not
+created until needed.
+
+Google Drive sync uses `rclone sync` and can remove destination items that are
+absent locally. Inspect the dry-run and target path before executing it.
+
 ## Scan selected files
 
 To scan particular files without scanning all paths that share a source ID,
@@ -40,7 +96,7 @@ pass their paths individually:
 
 ```bash
 ./bin/vault scan --source SOURCE_ID --path /path/to/first.docx --path /path/to/second.pdf
-./bin/vault plan --no-dial
+./bin/vault plan --no-ai
 ./bin/vault apply  # dry-run: includes every planned file, not just selected files
 ```
 
@@ -73,9 +129,9 @@ The typical cycle is review → plan → dry-run → execute:
 - **`--recognize`** runs the layered pipeline (`scripts/core/recognize.py`) and writes
   `<report-stem>-recognition.json`: text layer, metadata, barcodes/QR, MRZ,
   perceptual hashes, OCR and — for files not flagged `never_send_to_llm` — DIAL
-  vision. Use `--dial` / `--no-dial` to force DIAL on or off.
-- **`content-review --report <review.json> --retry-dial`** re-sends only items of
-  `<review>-recognition.json` whose DIAL call failed (for example on HTTP 429),
+  vision when configured. Use `--ai` / `--no-ai` to override the AI setting.
+- **`content-review --report <review.json> --retry-ai`** re-sends only items of
+  `<review>-recognition.json` whose AI call failed (for example on HTTP 429),
   one at a time; no new review is created.
 - **`content-plan`** fills `suggested_folder`, `suggested_file_name` and
   `document_date` from a declarative routes file instead of a one-off script. See

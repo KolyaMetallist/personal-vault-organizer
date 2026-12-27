@@ -25,6 +25,7 @@ summarizes the result.
 | `vault-scan`            | `./bin/vault scan` + `./bin/vault plan`                                     |
 | `vault-apply`           | dry-run summary, then `./bin/vault apply --execute` after your confirmation |
 | `vault-intake`          | `./bin/vault intake`                                                        |
+| `vault-sync`            | target-specific dry-run, confirmed backup and follow-up dry-run             |
 | `vault-passport-review` | local OCR proposal, human check, dry-run, confirmed apply, docs refresh     |
 | `vault-content-review`  | private manifest, routes plan and selective renames or moves                |
 

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-27
+
+### Added
+- Added provider-neutral `--ai`, `--no-ai`, and `--retry-ai` CLI flags, retaining the existing DIAL flags as aliases.
+- Added the cross-harness `vault-sync` skill with target checks, a dry-run, explicit confirmation, and post-sync verification.
+
+### Changed
+- AI-related skills now respect the configured provider and its enabled setting; the example configuration uses `ai_api` with AI disabled until configured.
+- Documented the intake, catalog, backup, and selected Google Drive folder workflows, and aligned Markdown tables.
+
+### Fixed
+- AI CLI overrides now update the active `ai_api` configuration rather than being ignored when it is present.
+
 ## [0.3.3] - 2026-12-27
 
 ### Fixed
@@ -122,7 +135,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Generalized example data and removed machine-specific and organization-specific
   identifiers from published configuration and documentation.
 
-[Unreleased]: https://github.com/KolyaMetallist/personal-vault-organizer/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/KolyaMetallist/personal-vault-organizer/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/KolyaMetallist/personal-vault-organizer/compare/v0.3.3...v0.4.0
 [0.3.3]: https://github.com/KolyaMetallist/personal-vault-organizer/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/KolyaMetallist/personal-vault-organizer/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/KolyaMetallist/personal-vault-organizer/compare/v0.3.0...v0.3.1

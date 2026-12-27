@@ -16,9 +16,9 @@ Run this workflow with the `Bash` tool from the repository root:
    Use a new report filename that does not already exist. OCR runs locally with
    macOS Vision/PDFKit; the report contains page classifications and paths, not
    recognized text. It does not rename files. If pages remain ambiguous and are not
-   flagged `never_send_to_llm`, run `content-review --recognize --dial` so local
-   Python tools (including MRZ validation and perceptual hashing) and DIAL
-   vision assist before falling back to manual/assistant review. Legacy folder
+   flagged `never_send_to_llm`, run `content-review --recognize` so local
+   Python tools (including MRZ validation and perceptual hashing) and, when enabled,
+   the configured AI provider assist before falling back to manual/assistant review. Legacy folder
    labels such as old scan-folder names are read from the private
    `passport_review.legacy_folders` mapping in `config/config.local.yaml`; never
    hardcode them in code or docs.

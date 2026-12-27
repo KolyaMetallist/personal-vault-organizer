@@ -28,18 +28,20 @@
   Rebuild and review the plan after changing rules or vault contents; existing
   excluded files on OneDrive are not removed automatically.
 - Google Drive uses a separate root and does not apply the OneDrive exclusions.
-- The DIAL API key is read only from the macOS Keychain and is never logged,
-  printed or hardcoded.
+- Provider API keys are read from the configured macOS Keychain service or
+  explicitly named environment variable and are never logged, printed or hardcoded.
 
 ## DIAL recognition
 
-EPAM DIAL is the default vision provider for `plan` and `content-review --recognize`;
-other providers can be added behind `scripts/core/ai_provider.py`. To save tokens:
+`ai_api` can configure EPAM DIAL or a supported OpenAI-compatible provider.
+When enabled, `plan` and `intake` can send eligible names, source paths and
+extracted text to that provider; `content-review --recognize` can also send
+images. Use `--no-ai` to disable these calls for one run. To save tokens:
 
 - local extraction (text layer, barcodes, MRZ, OCR) runs first and is sent as context;
-- visually identical images share one DIAL call;
-- run DIAL commands one at a time — parallel runs hit HTTP 429;
-- `content-review --retry-dial` re-sends only failed items.
+- visually identical images share one AI call;
+- run AI commands one at a time to reduce HTTP 429 errors;
+- `content-review --retry-ai` re-sends only failed items.
 
 ## DIAL usage and limits
 
