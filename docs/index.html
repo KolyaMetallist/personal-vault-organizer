@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#eff6ff">
+  <title>rclone-vault (Personal Vault Organizer)</title>
+  <link rel="icon" href="logo.png" type="image/png">
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #172554;
+      background: #eff6ff;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 2rem; }
+    main {
+      width: min(100%, 42rem);
+      padding: clamp(2rem, 7vw, 4rem);
+      border: 1px solid #dbeafe;
+      border-radius: 1.5rem;
+      background: #fff;
+      box-shadow: 0 1.5rem 4rem #1e3a8a12;
+      text-align: center;
+    }
+    img { width: 120px; height: 120px; }
+    h1 { margin: 1.5rem 0 0.5rem; font-size: clamp(1.7rem, 5vw, 2.4rem); }
+    .subtitle { margin: 0; color: #2563eb; font-size: 1.15rem; font-weight: 600; }
+    .description { margin: 1.5rem 0; color: #475569; line-height: 1.7; }
+    nav { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.75rem; }
+    a {
+      display: inline-block;
+      padding: 0.7rem 1rem;
+      border: 1px solid #bfdbfe;
+      border-radius: 0.7rem;
+      color: #1d4ed8;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    a:hover, a:focus-visible { background: #eff6ff; }
+  </style>
+</head>
+<body>
+  <main>
+    <img src="logo.png" width="120" height="120" alt="Blue vault folder icon">
+    <h1>rclone-vault (Personal Vault Organizer)</h1>
+    <p class="subtitle">Personal Vault Organizer</p>
+    <p class="description">
+      A local CLI tool built on rclone to organize its owner's personal Google Drive.
+      It runs on the owner's computer without external servers, analytics, advertising,
+      or service for other users.
+    </p>
+    <nav aria-label="Site links">
+      <a href="privacy.html">Privacy policy</a>
+      <a href="terms.html">Terms of use</a>
+      <a href="https://github.com/KolyaMetallist/personal-vault-organizer">GitHub repository</a>
+    </nav>
+  </main>
+</body>
+</html>
