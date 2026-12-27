@@ -388,6 +388,18 @@ def suppressed_record_ids(conn: sqlite3.Connection) -> set[int]:
     return {row["id"] for row in rows}
 
 
+def record_deleted_copy(conn: sqlite3.Connection, file_id: int, sha256: str) -> None:
+    """Tombstone the content of a deleted applied copy so it is never re-imported.
+
+    The caller owns the transaction.
+    """
+    conn.execute(
+        "INSERT OR IGNORE INTO suppressed_content (sha256, origin_file_id) VALUES (?, ?)",
+        (sha256, file_id),
+    )
+    conn.execute("UPDATE files SET status = 'suppressed' WHERE id = ? AND status = 'applied'", (file_id,))
+
+
 def suppress_deleted_content(conn: sqlite3.Connection) -> int:
     """Stand down pending records matching tombstones and their bundle partners.
 

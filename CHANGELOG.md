@@ -7,9 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27
+
+### Added
+- `folder-move` moves one applied directory record (DICOM set, unpacked `.asice` folder) as a whole: dry-run by default, size and symlink checks, atomic no-overwrite rename, index update and a private journal.
+- `content-plan` fills a content-review manifest from a declarative routes file (`config/routes.example.yaml`; personal copies in git-ignored `config/routes/`), replacing one-off sorting scripts.
+- `duplicates` reviews exact (SHA-256) and, with `--perceptual`, visually similar image copies already inside the vault; `--execute` deletes only reviewed `remove` paths, never signed or bundled files, and records content tombstones like `reconcile-missing`.
+- `content-review --report PATH --retry-dial` re-runs DIAL only for failed items of the existing `<report-stem>-recognition.json`, one file at a time.
+
 ### Changed
+- README is shortened to an overview, quickstart and command cheat sheet; workflows moved to `docs/usage.md`, `docs/harness.md` and `docs/safety_and_dial.md`, and the design docs moved to `docs/`.
+- Example medical taxonomy: general lab results live in `00_General_and_Checkups/01_Lab_Results`, and raw DICOM sets are kept next to their body-region folder instead of a separate `06_Archive_DICOM_MRI_CT`.
 - Project dependencies and supported Python range are now declared in `pyproject.toml`; the shared CI matrix uses the declared `>=3.11,<3.14` range.
 - Added the shared version-based auto-tag workflow.
+- Example taxonomy and rules: the deceased family member branch now groups the burial-benefit case (`02_PFU_Burial_Benefit_Case/{01_PFU_Appeals,02_Court_Case}`) and renumbers `03_Taxes_UA`, `04_Medical`, `05_Travel_and_Relocation`; architecture docs describe the new finance, education, employer and per-trip travel subfolders.
+- Example career branch is now `06_WORK_AND_EDUCATION/02_Career`: `00_General` (employment record, CVs), one folder per employer with country subfolders, and `03_Business_Trips/YYYY_Country_City`.
+- Example taxonomy and rules: `02_Renovation_and_Plan` is split into `01_Photos` (camera photos and videos, names kept) and `02_Projects_and_Docs`.
+- Example finance branch: banks live in `02_FINANCE_AND_TAX/01_Banks/<NN_Bank>/` with fixed type subfolders `01_Statements`, `02_Account_Documents`, `03_Account_Details`, `04_Correspondence_and_Complaints`; the remaining sections are renumbered `04_Insurance` … `07_Credit_History`.
+
+### Fixed
+- `content-plan` matches `renames`/`dates` keys regardless of Unicode normalization, so NFD file names on macOS match NFC keys in the routes YAML.
+- `signed-review` no longer lists the contents of an indexed container directory (for example an `.asice` folder) as separate protected files.
 
 ## [0.2.0] - 2026-12-27
 
@@ -19,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `content-apply` accepts an optional per-entry `document_date` (ISO date, not in the future) that replaces the required date prefix, so a reviewed file can be renamed to its actual document date.
 - `content-apply` may restore a missing `.pdf` extension, but only when the file content starts with `%PDF-`.
 - `signed-apply` accepts an optional `suggested_file_name` to rename protected files in place or while moving; the signature extension chain (`.pdf.asice`, `.pdf.p7s`, `.p7s.pdf`) must be kept, bundle members sharing a base name must keep sharing it, and renames are not combined with `rename_folder_to`.
-- Example taxonomy gains medical folders `07_Eyes_and_Vision` … `14_Genetics_and_DNA`.
+- Example taxonomy gains medical folders `06_Eyes_and_Vision` … `13_Genetics_and_DNA` (renumbered after the DICOM archive folder was removed).
 - Added private, review-first workflows for content recognition and renames, passport OCR proposals, signed-file moves and recovery, and reconciliation of missing indexed copies. Apply operations remain dry-run by default and operate on indexed copies.
 - Added layered local document recognition with optional DIAL classification for eligible files.
 
@@ -82,6 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Generalized example data and removed machine-specific and organization-specific
   identifiers from published configuration and documentation.
 
-[Unreleased]: https://github.com/KolyaMetallist/personal-vault-organizer/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/KolyaMetallist/personal-vault-organizer/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/KolyaMetallist/personal-vault-organizer/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/KolyaMetallist/personal-vault-organizer/releases/tag/v0.2.0
 [0.1.0]: https://github.com/KolyaMetallist/personal-vault-organizer/releases/tag/v0.1.0

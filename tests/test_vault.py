@@ -364,7 +364,7 @@ class RulesApplicationTests(unittest.TestCase):
                 {
                     "id": "sample_invoices",
                     "patterns": [r"Finance/Invoices/"],
-                    "target_rel_path": "02_FINANCE_AND_TAX/06_Receipts_and_Invoices",
+                    "target_rel_path": "02_FINANCE_AND_TAX/05_Receipts_and_Invoices",
                     "media_class": "document",
                 },
             ],
@@ -378,7 +378,7 @@ class RulesApplicationTests(unittest.TestCase):
         )
         unmatched = plan.classify_file("/Users/example/Downloads/42563.pdf", "42563.pdf", rules, media_filter)
 
-        self.assertEqual(matched.target_rel_path, "02_FINANCE_AND_TAX/06_Receipts_and_Invoices")
+        self.assertEqual(matched.target_rel_path, "02_FINANCE_AND_TAX/05_Receipts_and_Invoices")
         self.assertEqual(unmatched.target_rel_path, "99_QUARANTINE_AND_REVIEW")
         self.assertEqual(unmatched.classification_source, "needs_llm")
 
@@ -479,21 +479,21 @@ class RulesApplicationTests(unittest.TestCase):
         base = "02_FINANCE_AND_TAX"
         cases = {
             "/Users/example/Documents/docs/bc/0000000000_000000000000_info_tk01.pdf":
-                f"{base}/07_Pension_and_Social/01_UA",
+                f"{base}/06_Pension_and_Social/01_UA",
             "/Users/example/Documents/bank/medical/0000000000_000000000000_ok5.pdf":
-                f"{base}/07_Pension_and_Social/01_UA",
+                f"{base}/06_Pension_and_Social/01_UA",
             "/Users/example/Documents/docs/bc/pension/social_security_Prilojenie19.pdf":
-                f"{base}/07_Pension_and_Social/02_BG",
+                f"{base}/06_Pension_and_Social/02_BG",
             "/Users/example/Downloads/20250127_IBAN_Report_00000000-0000-0000-0000-000000000000_1.pdf":
-                f"{base}/08_Bank_Account_Details",
+                f"{base}/01_Banks/01_example_bank_g/03_Account_Details",
             "/Users/example/Documents/bank/Example_Bank_A/account-statement_2023-08-31.pdf":
-                f"{base}/01_Bank_Statements/01_Example_Bank_A",
+                f"{base}/01_Banks/08_Example_Bank_A/01_Statements",
             "/Users/example/Documents/bank/Example_Bank_G/BG12TEST0000000000 - 01.01.2026 - 31.03.2026.pdf":
-                f"{base}/01_Bank_Statements/02_example_bank_g",
+                f"{base}/01_Banks/01_example_bank_g/01_Statements",
             "/Users/example/Documents/bank/Example_Bank_A/transaction-confirmation-report_en-gb_abcdef.pdf":
-                f"{base}/10_Bank_Account_Documents/01_Example_Bank_A",
+                f"{base}/01_Banks/08_Example_Bank_A/02_Account_Documents",
             "/Users/example/Documents/other/invoiceAmazon.pdf":
-                f"{base}/06_Receipts_and_Invoices/02_Amazon",
+                f"{base}/05_Receipts_and_Invoices/02_Amazon",
         }
         for path, target in cases.items():
             with self.subTest(path=path):
@@ -544,7 +544,7 @@ class RulesApplicationTests(unittest.TestCase):
     def test_credit_reports_require_specific_export_names_and_location(self) -> None:
         """Credit reports route by country without capturing other files."""
         rules = common.load_yaml(Path(__file__).resolve().parents[1] / "config" / "rules.example.yaml")
-        base = "02_FINANCE_AND_TAX/11_Credit_History"
+        base = "02_FINANCE_AND_TAX/07_Credit_History"
         cases = {
             "/Users/example/Documents/bank/credit_bureau2025_score.pdf": "01_UA",
             "/Users/example/Documents/bank/report_cr_0000000000_00000000.pdf": "01_UA",
@@ -568,9 +568,9 @@ class RulesApplicationTests(unittest.TestCase):
         rules = common.load_yaml(Path(__file__).resolve().parents[1] / "config" / "rules.example.yaml")
         for name in ("Example_Payment_Provider Statement 06 2024.pdf", "Example_Payment_ProviderStatementApril2026.pdf"):
             result = plan.classify_file(f"/Users/example/Downloads/{name}", name, rules, {})
-            self.assertEqual(result.target_rel_path, "02_FINANCE_AND_TAX/01_Bank_Statements/03_Example_Payment_Provider")
+            self.assertEqual(result.target_rel_path, "02_FINANCE_AND_TAX/01_Banks/02_Example_Payment_Provider/01_Statements")
         result = plan.classify_file("/Users/example/Downloads/Example_Payment_Provider contract.pdf", "Example_Payment_Provider contract.pdf", rules, {})
-        self.assertNotEqual(result.target_rel_path, "02_FINANCE_AND_TAX/01_Bank_Statements/03_Example_Payment_Provider")
+        self.assertNotEqual(result.target_rel_path, "02_FINANCE_AND_TAX/01_Banks/02_Example_Payment_Provider/01_Statements")
 
     def test_recovery_code_and_key_dat_are_not_sent_to_llm(self) -> None:
         """Known recovery-code and key-file names are marked sensitive."""
@@ -889,7 +889,7 @@ class RenamingIntegrationTests(unittest.TestCase):
                 {
                     "id": "bank_docs",
                     "patterns": [r"/bank/"],
-                    "target_rel_path": "02_FINANCE_AND_TAX/01_Bank_Statements",
+                    "target_rel_path": "02_FINANCE_AND_TAX/01_Banks",
                     "media_class": "document",
                 },
             ],
@@ -914,7 +914,7 @@ class RenamingIntegrationTests(unittest.TestCase):
                 {
                     "id": "bank_docs",
                     "patterns": [r"/bank/"],
-                    "target_rel_path": "02_FINANCE_AND_TAX/01_Bank_Statements",
+                    "target_rel_path": "02_FINANCE_AND_TAX/01_Banks",
                     "media_class": "document",
                 },
             ],
@@ -939,7 +939,7 @@ class RenamingIntegrationTests(unittest.TestCase):
                 {
                     "id": "bank_docs",
                     "patterns": [r"/bank/"],
-                    "target_rel_path": "02_FINANCE_AND_TAX/01_Bank_Statements",
+                    "target_rel_path": "02_FINANCE_AND_TAX/01_Banks",
                     "media_class": "document",
                 },
             ],
@@ -996,7 +996,7 @@ class BundleConsistencyRenamingTests(unittest.TestCase):
                 {
                     "id": "bank_docs",
                     "patterns": [r"report\.docx$"],
-                    "target_rel_path": "02_FINANCE_AND_TAX/01_Bank_Statements",
+                    "target_rel_path": "02_FINANCE_AND_TAX/01_Banks",
                     "media_class": "document",
                 },
                 {
@@ -1064,7 +1064,7 @@ class BundleConsistencyRenamingTests(unittest.TestCase):
             finally:
                 conn.close()
 
-        self.assertEqual(pdf_final.target_rel_path, "02_FINANCE_AND_TAX/01_Bank_Statements")
+        self.assertEqual(pdf_final.target_rel_path, "02_FINANCE_AND_TAX/01_Banks")
         self.assertEqual(pdf_final.target_file_name, "2023-04-15_report.pdf")
 
 

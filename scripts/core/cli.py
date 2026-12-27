@@ -19,6 +19,7 @@ from pathlib import Path
 from scripts.core import apply as apply_mod
 from scripts.core import catalog
 from scripts.core import common
+from scripts.core import content_plan
 from scripts.core import db
 from scripts.core import dial_api
 from scripts.core import dial_usage
@@ -31,6 +32,7 @@ from scripts.core import reconcile
 from scripts.core import scan as scan_mod
 from scripts.core import signed_move
 from scripts.core import sync as sync_mod
+from scripts.core import vault_duplicates
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -81,7 +83,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--execute", action="store_true", help="Without this flag, validate and print a dry-run summary."
     )
     review_parser = subparsers.add_parser("content-review", help="Prepare a private manifest for semantic renames.")
-    review_parser.add_argument("--folder", required=True, help="Folder relative to the vault root.")
+    review_parser.add_argument("--folder", help="Folder relative to the vault root (required unless --retry-dial).")
     review_parser.add_argument("--report", required=True, help="Path for a new private JSON report.")
     review_parser.add_argument(
         "--recognize",
@@ -94,9 +96,23 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Force DIAL vision on (--dial) or off (--no-dial) during --recognize.",
     )
+    review_parser.add_argument(
+        "--retry-dial",
+        action="store_true",
+        help="Re-run DIAL one file at a time only for failed items of an existing <report-stem>-recognition.json.",
+    )
     review_apply_parser = subparsers.add_parser("content-apply", help="Apply reviewed semantic names to vault copies.")
     review_apply_parser.add_argument("--report", required=True, help="Private JSON report to apply.")
     review_apply_parser.add_argument("--execute", action="store_true", help="Without this flag, validate only.")
+    content_plan_parser = subparsers.add_parser(
+        "content-plan", help="Fill a content-review report from a YAML routes file (see config/routes.example.yaml)."
+    )
+    content_plan_parser.add_argument("--report", required=True, type=Path, help="Private content-review report.")
+    content_plan_parser.add_argument("--routes", required=True, type=Path, help="Routes YAML file.")
+    content_plan_parser.add_argument(
+        "--recognition", type=Path, help="Optional recognition report whose DIAL doc_date values date renames."
+    )
+    content_plan_parser.add_argument("--write", action="store_true", help="Without this flag, only print the plan.")
     signed_review_parser = subparsers.add_parser(
         "signed-review", help="Prepare a private protected-file move manifest."
     )
@@ -108,6 +124,13 @@ def _build_parser() -> argparse.ArgumentParser:
     signed_apply_parser = subparsers.add_parser("signed-apply", help="Move or rename reviewed protected files, keeping signature extensions.")
     signed_apply_parser.add_argument("--report", required=True, type=Path, help="Private signed review report.")
     signed_apply_parser.add_argument("--execute", action="store_true", help="Without this flag, validate only.")
+    folder_move_parser = subparsers.add_parser(
+        "folder-move", help="Move one indexed directory record (DICOM set, unpacked .asice) as a whole."
+    )
+    folder_move_parser.add_argument("--id", required=True, type=int, help="Index record ID of the directory.")
+    folder_move_parser.add_argument("--to", required=True, help="Destination parent folder relative to the vault.")
+    folder_move_parser.add_argument("--name", help="Optional new directory name.")
+    folder_move_parser.add_argument("--execute", action="store_true", help="Without this flag, validate only.")
     signed_flags_parser = subparsers.add_parser(
         "signed-flags", help="Strengthen applied protection flags from a verified protected-file inventory."
     )
@@ -127,6 +150,24 @@ def _build_parser() -> argparse.ArgumentParser:
     reconcile_parser.add_argument("--folder", help="Existing vault-relative folder to review recursively.")
     reconcile_parser.add_argument("--report", type=Path, required=True, help="Private review report.")
     reconcile_parser.add_argument("--execute", action="store_true", help="Apply a previously created review.")
+
+    duplicates_parser = subparsers.add_parser(
+        "duplicates", help="Review, then optionally delete, duplicate copies already in the vault."
+    )
+    duplicates_parser.add_argument("--report", type=Path, required=True, help="Private duplicate report.")
+    duplicates_parser.add_argument("--folder", help="Limit the review to one vault-relative folder.")
+    duplicates_parser.add_argument(
+        "--perceptual", action="store_true", help="Also cluster visually similar images for review."
+    )
+    duplicates_parser.add_argument(
+        "--max-distance",
+        type=int,
+        default=vault_duplicates.DEFAULT_MAX_DISTANCE,
+        help="Perceptual-hash Hamming distance threshold out of 256 bits.",
+    )
+    duplicates_parser.add_argument(
+        "--execute", action="store_true", help="Delete the reviewed `remove` paths."
+    )
 
     subparsers.add_parser("docs", help="Generate README.md files and 00_CATALOG_INDEX.html.")
 
@@ -415,6 +456,14 @@ def cmd_passport_review(args: argparse.Namespace, config: dict, conn: sqlite3.Co
     """
     is_content = getattr(args, "command", None) == "content-review"
     report_path = Path(args.report)
+    if is_content and getattr(args, "retry_dial", False):
+        if args.folder or args.recognize:
+            print("--retry-dial works on an existing report; omit --folder and --recognize.", file=sys.stderr)
+            return 2
+        return _retry_content_dial(report_path, config)
+    if not args.folder:
+        print("--folder is required.", file=sys.stderr)
+        return 2
     try:
         total, proposed, errors = passport_review.create_review(
             conn, config, args.folder, report_path,
@@ -487,6 +536,44 @@ def cmd_passport_apply(args: argparse.Namespace, config: dict, conn: sqlite3.Con
     return 0
 
 
+def cmd_content_plan(args: argparse.Namespace, config: dict, _conn: sqlite3.Connection) -> int:
+    """Fill suggested folders and names of a content-review report from routes YAML."""
+    try:
+        routes = content_plan.load_routes(args.routes)
+        review = json.loads(args.report.read_text(encoding="utf-8"))
+        changes = content_plan.plan_review(review, routes, common.get_vault_root(config), args.recognition)
+    except (content_plan.ContentPlanError, OSError, json.JSONDecodeError, KeyError) as exc:
+        print(f"Content plan failed: {exc}", file=sys.stderr)
+        return 1
+    for current, planned in changes:
+        print(f"  {current} -> {planned}")
+    missing = content_plan.unknown_renames(review, routes)
+    if missing:
+        print(f"Rename keys without a matching file: {', '.join(missing)}", file=sys.stderr)
+    print(f"Planned {len(changes)} change(s) for {len(review['entries'])} entries.")
+    if not args.write:
+        print("Report not changed. Add --write, then run content-apply.")
+        return 0
+    content_plan.write_private_json(args.report, review)
+    print(f"Updated private review report: {args.report}")
+    return 0
+
+
+def _retry_content_dial(report_path: Path, config: dict) -> int:
+    """Retry failed DIAL calls in `<report-stem>-recognition.json` and rewrite it privately."""
+    recognition_path = report_path.with_name(f"{report_path.stem}-recognition.json")
+    try:
+        payload = json.loads(recognition_path.read_text(encoding="utf-8"))
+        retried, still = recognize_mod.retry_failed(common.get_vault_root(config), payload, config)
+        if retried:
+            content_plan.write_private_json(recognition_path, payload)
+    except (OSError, json.JSONDecodeError, KeyError, recognize_mod.RecognitionError) as exc:
+        print(f"Recognition retry failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"Retried {retried} failed DIAL item(s); {still} still failing.")
+    return 1 if still else 0
+
+
 def cmd_signed_review(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
     """Create a private manifest of potentially signed files and their indexed partners."""
     try:
@@ -521,6 +608,30 @@ def cmd_signed_apply(args: argparse.Namespace, config: dict, conn: sqlite3.Conne
         except (OSError, sqlite3.Error) as exc:
             print(f"Move committed, but report refresh failed: {exc}. Run `./bin/vault docs`.", file=sys.stderr)
             return 1
+    return 0
+
+
+def cmd_folder_move(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
+    """Move one indexed directory record without touching its contents."""
+    try:
+        current, new, folders = signed_move.move_folder_record(
+            conn, config, args.id, args.to, new_name=args.name, execute=args.execute
+        )
+    except (signed_move.SignedMoveError, OSError, sqlite3.Error) as exc:
+        print(f"Directory move failed: {exc}", file=sys.stderr)
+        return 1
+    verb = "Moved" if args.execute else "Dry-run: would move"
+    print(f"{verb} {current} -> {new}")
+    for folder in folders:
+        print(f"  {'created' if args.execute else 'would create'} folder: {folder}")
+    if not args.execute:
+        print("No files or index records were changed. Add --execute to apply.")
+        return 0
+    try:
+        cmd_docs(args, config, conn)
+    except (OSError, sqlite3.Error) as exc:
+        print(f"Move committed, but report refresh failed: {exc}. Run `./bin/vault docs`.", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -598,6 +709,43 @@ def cmd_reconcile_missing(args: argparse.Namespace, config: dict, conn: sqlite3.
         return 1
     print(f"Migration report: {report_path}")
     print("Vault README files and catalog were not refreshed; run `./bin/vault docs` after reviewing overwrites.")
+    return 0
+
+
+def cmd_duplicates(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
+    """Review duplicate vault copies or delete those confirmed in a report."""
+    try:
+        if not args.execute:
+            payload = vault_duplicates.create_review(
+                conn,
+                config,
+                args.report,
+                folder=args.folder,
+                perceptual=args.perceptual,
+                max_distance=args.max_distance,
+            )
+            removable = sum(len(group["remove"]) for group in payload["exact_groups"])
+            print(
+                f"Scanned {payload['scanned_files']} file(s): {len(payload['exact_groups'])} exact group(s), "
+                f"{removable} proposed removal(s), {len(payload['similar_images'])} similar image cluster(s)."
+            )
+            print(f"Private report: {args.report}")
+            print("Edit `keep`/`remove` if needed; use the same --report with --execute to delete. No files changed.")
+            return 0
+        if args.folder or args.perceptual:
+            print("duplicates: --execute takes only --report", file=sys.stderr)
+            return 1
+        count = vault_duplicates.apply_review(conn, config, args.report)
+    except (vault_duplicates.DuplicateError, sqlite3.Error) as exc:
+        print(f"duplicates: {exc}", file=sys.stderr)
+        return 1
+    print(f"Deleted {count} duplicate file(s) and recorded content tombstones.")
+    try:
+        plan_mod.refresh_reports(conn)
+    except (OSError, sqlite3.Error) as exc:
+        print(f"Report refresh failed: {exc}. Run `./bin/vault docs` to retry.", file=sys.stderr)
+        return 1
+    print("Run `./bin/vault docs` to regenerate vault README files and the catalog.")
     return 0
 
 
@@ -735,12 +883,15 @@ def main(argv: list[str]) -> int:
             "passport-apply": cmd_passport_apply,
             "content-review": cmd_passport_review,
             "content-apply": cmd_passport_apply,
+            "content-plan": cmd_content_plan,
             "signed-review": cmd_signed_review,
             "signed-apply": cmd_signed_apply,
             "signed-flags": cmd_signed_flags,
+            "folder-move": cmd_folder_move,
             "signed-recover": cmd_signed_recover,
             "recover-index": cmd_recover_index,
             "reconcile-missing": cmd_reconcile_missing,
+            "duplicates": cmd_duplicates,
             "docs": cmd_docs,
             "intake": cmd_intake,
             "status": cmd_status,

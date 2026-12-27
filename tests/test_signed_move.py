@@ -112,6 +112,23 @@ class SignedMoveTests(unittest.TestCase):
             {"2026-11-10_Reply.pdf", "2026-11-10_Reply.pdf.p7s"},
         )
 
+    def test_review_skips_contents_of_indexed_container_directory(self) -> None:
+        """Unpacked files inside a directory indexed as one record do not block the review."""
+        signed = self._record("reply.pdf.p7s", b"signature", bundle_id="bundle")
+        container = self.folder / "appeal.pdf.asice"
+        container.mkdir()
+        (container / "appeal.pdf.asice").write_bytes(b"container")
+        db.upsert_file_record(self.conn, db.FileRecord(
+            source_id="test", source_path=str(self.originals / "appeal.pdf.asice"), file_name=container.name,
+            ext=".asice", size_bytes=0, sha256="0" * 64, is_signed_immutable=True,
+            target_rel_path="finance/inbox", target_file_name=container.name, status="applied",
+        ))
+        signed_move.create_review(self.conn, self.config, "finance/inbox", self.report)
+        manifest = json.loads(self.report.read_text())
+        self.assertEqual(
+            [entry["current_path"] for entry in manifest["entries"]], [signed.relative_to(self.vault).as_posix()]
+        )
+
     def test_explicit_companions_move_with_protected_case(self) -> None:
         """A reviewed ordinary companion moves in the same transaction as the signed file."""
         protected = self._record("case.pdf.asice", b"container", bundle_id="signed")
@@ -469,6 +486,42 @@ class SignedMoveTests(unittest.TestCase):
         self.assertTrue(destination.is_file())
         pending = self.base / "review-pending.json"
         self.assertEqual(signed_move.recover_pending(self.conn, self.config, pending, execute=True), ("after", 1))
+
+    def _folder_record(self, name: str = "scan_set") -> tuple[int, Path]:
+        """Create an indexed directory record with two nested files."""
+        folder = self.folder / name
+        (folder / "series").mkdir(parents=True)
+        (folder / "a.dcm").write_bytes(b"one")
+        (folder / "series" / "b.dcm").write_bytes(b"three")
+        record_id = db.upsert_file_record(self.conn, db.FileRecord(
+            source_id="test", source_path=str(self.originals / name), file_name=name, ext="",
+            size_bytes=8, target_rel_path="finance/inbox", target_file_name=name, status="applied",
+        ))
+        return record_id, folder
+
+    def test_folder_move_relocates_directory_and_index(self) -> None:
+        """A directory record moves whole; dry-run changes nothing."""
+        record_id, folder = self._folder_record()
+        with patch.object(common, "report_path", return_value=self.base / "folder-applied.json"):
+            dry = signed_move.move_folder_record(self.conn, self.config, record_id, "medical/knee")
+            self.assertEqual(dry, ("finance/inbox/scan_set", "medical/knee/scan_set", ["medical", "medical/knee"]))
+            self.assertTrue(folder.is_dir())
+            signed_move.move_folder_record(self.conn, self.config, record_id, "medical/knee", execute=True)
+        target = self.vault / "medical" / "knee" / "scan_set"
+        self.assertEqual((target / "series" / "b.dcm").read_bytes(), b"three")
+        self.assertFalse(folder.exists())
+        record = db.get_by_id(self.conn, record_id)
+        self.assertEqual((record.target_rel_path, record.target_file_name), ("medical/knee", "scan_set"))
+
+    def test_folder_move_refuses_changed_size_or_collision(self) -> None:
+        """Changed contents or an existing destination block the move."""
+        record_id, folder = self._folder_record()
+        (self.vault / "medical" / "SCAN_SET").mkdir(parents=True)
+        with self.assertRaisesRegex(signed_move.SignedMoveError, "collision"):
+            signed_move.move_folder_record(self.conn, self.config, record_id, "medical")
+        (folder / "extra").write_bytes(b"x")
+        with self.assertRaisesRegex(signed_move.SignedMoveError, "size"):
+            signed_move.move_folder_record(self.conn, self.config, record_id, "other")
 
 
 if __name__ == "__main__":

@@ -802,7 +802,7 @@ def _self_check() -> None:
             {
                 "id": "bank_docs",
                 "patterns": [r"/bank/.*\.pdf$"],
-                "target_rel_path": "02_FINANCE_AND_TAX/01_Bank_Statements",
+                "target_rel_path": "02_FINANCE_AND_TAX/01_Banks",
                 "media_class": "document",
             },
             {
@@ -830,7 +830,7 @@ def _self_check() -> None:
         "/Users/x/bank/statement.pdf", "statement.pdf", rules, media_filter, created_at_orig="2023-04-15T10:00:00"
     )
     assert rule_match.classification_source == "rule"
-    assert rule_match.target_rel_path == "02_FINANCE_AND_TAX/01_Bank_Statements"
+    assert rule_match.target_rel_path == "02_FINANCE_AND_TAX/01_Banks"
     assert rule_match.security_flag == "never_sync_to_onedrive"
     assert rule_match.target_file_name == "2023-04-15_statement.pdf"
 

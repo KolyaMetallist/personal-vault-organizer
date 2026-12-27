@@ -2,7 +2,7 @@
 
 `compute_target_file_name` derives `YYYY-MM-DD_ShortDescription.ext` for an
 ordinary, rule-matched document, per the original architecture spec
-(`architecture_and_taxonomy.ru.md`/`.en.md`, section 3). The category is
+(`docs/architecture_and_taxonomy.ru.md`/`.en.md`, section 3). The category is
 deliberately *not* repeated inside the name: the destination folder already
 carries it, and an earlier revision that embedded it pushed the median planned
 name from 24 to 45 characters for no added information.

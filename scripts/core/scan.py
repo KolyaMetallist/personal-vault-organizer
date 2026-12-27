@@ -89,32 +89,6 @@ def _resolve_symlink(path: Path) -> Path | None:
         return None
 
 
-def _dir_size(path: Path) -> int:
-    """Sum the sizes of every regular file nested under `path`.
-
-    Symlinks are never followed, so a bundle folder's reported size can
-    never be inflated by a link pointing outside itself.
-
-    Args:
-        path: Directory to measure (e.g. the root of an `.asice` bundle).
-
-    Returns:
-        Total size in bytes of every regular file found; an entry that
-        cannot be stat-ed is silently skipped rather than failing the sum.
-    """
-    total = 0
-    for dirpath, _dirnames, filenames in os.walk(path, followlinks=False):
-        for name in filenames:
-            file_path = Path(dirpath) / name
-            if file_path.is_symlink():
-                continue
-            try:
-                total += file_path.stat().st_size
-            except OSError:
-                continue
-    return total
-
-
 def _upsert_and_count(conn: sqlite3.Connection, record: db.FileRecord, stats: ScanStats) -> None:
     """Persist `record` and attribute it to `stats.files_new` or `files_updated`.
 
@@ -200,7 +174,7 @@ def _record_folder_bundle(
         stats: Stats object to update in place; errors are appended, never raised.
     """
     try:
-        size_bytes = _dir_size(path)
+        size_bytes = common.dir_size(path)
         created_at, modified_at = common.get_orig_dates(path)
     except OSError as exc:
         stats.errors.append(f"{path}: {exc}")

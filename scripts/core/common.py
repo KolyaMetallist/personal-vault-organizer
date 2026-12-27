@@ -10,6 +10,7 @@ isolated to the two functions below (`load_yaml` / `dump_yaml`).
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
 import subprocess
@@ -260,6 +261,32 @@ def hash_file_both(path: Path, chunk_size: int = 1 << 20) -> tuple[str, str]:
             sha256.update(chunk)
             md5.update(chunk)
     return sha256.hexdigest(), md5.hexdigest()
+
+
+def dir_size(path: Path) -> int:
+    """Sum the sizes of every regular file nested under `path`.
+
+    Symlinks are never followed, so a bundle folder's reported size can
+    never be inflated by a link pointing outside itself.
+
+    Args:
+        path: Directory to measure (e.g. the root of an `.asice` bundle).
+
+    Returns:
+        Total size in bytes of every regular file found; an entry that
+        cannot be stat-ed is silently skipped rather than failing the sum.
+    """
+    total = 0
+    for dirpath, _dirnames, filenames in os.walk(path, followlinks=False):
+        for name in filenames:
+            file_path = Path(dirpath) / name
+            if file_path.is_symlink():
+                continue
+            try:
+                total += file_path.stat().st_size
+            except OSError:
+                continue
+    return total
 
 
 def sha256_file(path: Path, chunk_size: int = 1 << 20) -> str:

@@ -9,6 +9,7 @@ git-ignored.
 | `plan/` | `migration_plan.csv`, `needs_llm.json`, `taxonomy_diff.yaml`, `excluded_media_report.csv`, `needs_content_review.csv` |
 | `audit/` | `gdrive_audit.csv`, `gdrive_audit.html` |
 | `reviews/` | `content-review-*.json`, `folder-content-review-*.json`, `passport-review-*.json`, `signed-review-*.json`, `*-recognition.json`, `*-applied.json`, `manual-review-files-*.md` |
+| `duplicates/` | `duplicates-*.json` from `./bin/vault duplicates` |
 | `reconcile/` | `reconcile-missing-*.json`, `missing-review-*.json`, `*-reconcile-*.json` |
 | `finance/` | Finance content-review status CSVs, archive inventories, and summaries |
 | `evidence/` | Local OCR marker evidence CSVs |

@@ -49,21 +49,20 @@ MyVault/
 │       └── 02_Residence_Permits_and_RWR/   # Residence permits and RWR materials
 │
 ├── 02_FINANCE_AND_TAX/             # FINANCE, BANKS, TAXES
-│   ├── 01_Bank_Statements/         # Statements by year (Bank A, Bank B, UA banks)
-│   ├── 02_Salary_and_Income/       # Income certificates, payslips, invoices (from `bank`)
-│   ├── 03_Taxes/                   # Country subfolders: 01_UA, 02_BG, 03_AT
-│   ├── 05_Insurance/               # Insurance policies (Insurer A, GreenCard, medical/auto)
-│   ├── 06_Receipts_and_Invoices/   # General receipts and separate Amazon documents
-│   ├── 07_Pension_and_Social/      # Pension and social records: 01_UA, 02_BG
-│   ├── 08_Bank_Account_Details/   # Bank account details
-│   ├── 09_Bank_Correspondence_and_Complaints/ # Bank correspondence and case folders
-│   ├── 10_Bank_Account_Documents/  # Account documents and transaction confirmations
-│   └── 11_Credit_History/          # Credit histories and registers: 01_UA, 02_BG
+│   ├── 01_Banks/                   # One folder per bank; type subfolders keep fixed numbers: 01_Statements, 02_Account_Documents, 03_Account_Details, 04_Correspondence_and_Complaints
+│   ├── 02_Salary_and_Income/       # 01_BG_Employer (payslips), 02_UA_Extra_Income, 03_AT
+│   ├── 03_Taxes/                   # Country subfolders: 01_UA (01–05: sole-proprietor registration, returns, tax/social payments, tax authority, personal income), 02_BG (dispute case folders), 03_AT
+│   ├── 04_Insurance/               # 01_UA, 02_BG, 03_Travel_Medical; motor insurance lives with the car
+│   ├── 05_Receipts_and_Invoices/   # General receipts and separate Amazon documents
+│   ├── 06_Pension_and_Social/      # Pension and social records: 01_UA, 02_BG
+│   └── 07_Credit_History/          # Credit histories and registers: 01_UA, 02_BG
 │
 ├── 03_PROPERTY_AND_AUTO/           # REAL ESTATE AND TRANSPORT (split by property!)
 │   ├── 01_PropertyA/               # Apartment at "Property A" (Documents/property_a)
 │   │   ├── 01_Ownership_and_Docs/  # Contracts, technical passport, ownership documents
-│   │   ├── 02_Renovation_and_Plan/ # Design plan, the design studio, diagrams, renovation photos (count as data!)
+│   │   ├── 02_Renovation_and_Plan/ # Renovation (counts as data!)
+│   │   │   ├── 01_Photos/          # Camera photos and videos, names kept
+│   │   │   └── 02_Projects_and_Docs/ # Design plan, layouts, diagrams, estimates, contracts
 │   │   ├── 03_Utilities_and_Gov/   # Utilities, KhTS (utility company), GUGNS, Ukrtelecom, requests
 │   │   ├── 04_Messages_and_Logs/   # Correspondence and screenshots of applications
 │   │   └── 05_OSMD/                # Homeowners' association documents and decisions
@@ -72,48 +71,46 @@ MyVault/
 │   └── 04_Auto/                    # Car, inspections, GreenCard, fines
 │
 ├── 04_MEDICAL/                     # MEDICAL (by area)
-│   ├── 00_General_and_Checkups/    # General tests, checkups, certificates
-│   ├── 01_Knee_and_Legs/           # Knee (MRI, CT, reports)
+│   ├── 00_General_and_Checkups/    # Checkups, certificates; 01_Lab_Results for general blood/urine tests
+│   ├── 01_Knee_and_Legs/           # Knee (MRI, CT, reports); raw DICOM sets in 01_DICOM_<date>_…
 │   ├── 02_Arm_and_Shoulders/       # Arm
 │   ├── 03_Abdomen_and_GI/          # Abdomen, ultrasound, GI
 │   ├── 04_ENT_and_Nose/            # Nose, ENT, colds
 │   ├── 05_Dental/                  # Dental
-│   ├── 06_Archive_DICOM_MRI_CT/    # Heavy raw MRI/CT archives
-│   ├── 07_Eyes_and_Vision/         # Ophthalmology, LASEK
-│   ├── 08_Urology_and_Andrology/   # Urology, andrology
-│   ├── 09_Thyroid_and_Endocrinology/ # Thyroid, endocrinology
-│   ├── 10_Neurology_and_Brain/     # Neurology, head MRI
-│   ├── 11_Vaccinations_and_COVID/  # Vaccinations, COVID certificates
-│   ├── 12_Sick_Leave_Certificates/ # Sick leave certificates
-│   ├── 13_Insurance_and_Claims/    # Health insurance: policies, USG claims, ARX Vienna 2023, Bulstrad
-│   └── 14_Genetics_and_DNA/        # DNA tests (23andMe, AncestryDNA) and related mail
+│   ├── 06_Eyes_and_Vision/         # Ophthalmology, LASEK
+│   ├── 07_Urology_and_Andrology/   # Urology, andrology
+│   ├── 08_Thyroid_and_Endocrinology/ # Thyroid, endocrinology
+│   ├── 09_Neurology_and_Brain/     # Neurology, head MRI
+│   ├── 10_Vaccinations_and_COVID/  # Vaccinations, COVID certificates
+│   ├── 11_Sick_Leave_Certificates/ # Sick leave certificates
+│   ├── 12_Insurance_and_Claims/    # Health insurance: policies, USG claims, ARX Vienna 2023, Bulstrad, travel claim 2020
+│   └── 13_Genetics_and_DNA/        # DNA tests (23andMe, AncestryDNA) and related mail
 │
 ├── 05_FAMILY_AND_LEGACY/           # FAMILY, INHERITANCE, AND A DECEASED FAMILY MEMBER'S DOCUMENTS
 │   ├── 01_DeceasedFamilyMember/    # Structured branch for the deceased family member (from docs/DeceasedFamilyMember and death)
-│   │   ├── 00_Identity/            # Domestic and international passports, tax ID, TPS, Pension, covid, photoNsign
-│   │   ├── 01_Estate_and_Death/    # will_DeceasedFamilyMember, Inheritance_start and certificates
-│   │   ├── 02_Pension_PFU_Appeals/ # PFU_appeal (.asice!) [PFU = Pension Fund of Ukraine], burial assistance benefit, PFU_voluntary_review, displacement_status_cancellation
-│   │   ├── 03_Court_Case/          # Court case against the Pension Fund of Ukraine (PFU): KASU (Cassation Administrative Court of Ukraine) rulings (.html + .p7s!), statements of claim, responses/objections, appeal, zip archives
-│   │   ├── 04_Taxes_UA/            # Land/real-estate tax matters (GUGNS — regional State Tax Service directorate), Povtorna_zayava_DPS (repeat tax-service application), receipts
-│   │   ├── 05_Bulgaria_Admin/      # Bulgarian certificates and translations (SRS, IAMN, Molba [application], Otgovor [response])
-│   │   └── 07_Medical/             # The family member's medical documents
+│   │   ├── 00_Identity/            # 01_Passports_UA (one folder per passport), 02_BG_Temporary_Protection, 03_Pension_Certificates; tax ID, photoNsign
+│   │   ├── 01_Estate_and_Death/    # Death registration, police/prosecutor, inheritance, complaints — one subfolder each
+│   │   ├── 02_PFU_Burial_Benefit_Case/ # 01_PFU_Appeals (.asice!) [PFU = Pension Fund of Ukraine], 02_Court_Case (KASU rulings .html + .p7s!)
+│   │   ├── 03_Taxes_UA/            # Land/real-estate tax matters (GUGNS — regional State Tax Service directorate), receipts
+│   │   ├── 04_Medical/             # The family member's medical documents and insurance claims
+│   │   └── 05_Travel_and_Relocation/ # The family member's tickets and trips
 │   ├── 02_Another_Family_Member/   # Documents of another family member
 │   ├── 02_FamilyMemberLaptop_Import/ # Future import from the deceased family member's laptop (after deduplication)
 │   └── 03_Emergency_Guide/         # Guide for family: where the originals, accounts, and contacts are (no plaintext passwords)
 │
 ├── 06_WORK_AND_EDUCATION/          # CAREER, EDUCATION, CERTIFICATES
-│   ├── 01_Education/               # school, diploma, certificates, university
-│   ├── 02_Employer_and_Career/     # Employment record, contracts, business trips (incl. 2012), employerTemplates, CV
+│   ├── 01_Education/               # 01_School, 02_Bachelor, 03_Master, 04_Apostille, 05_Recognition
+│   ├── 02_Career/                  # 00_General (employment record, CVs), 01_Employer_A/{01_Country_A,02_Country_B,03_Business_Trips/YYYY_Country_City,04_AI_Tools}, 02_Employer_B
 │   └── 03_Certificates/            # Databricks, AWS SkillBuilder, courses
 │
 ├── 07_TRAVEL_AND_RELOCATION/       # TRAVEL, VISAS, RELOCATION
-│   ├── 01_Visas_and_Border/        # Visas, consular applications and evidence of border crossings
-│   └── 02_Trip_Lists_and_Bookings/ # Packing lists (exported from Google Drive), tickets, bookings
+│   ├── 01_Visas_and_Border/        # Visa packages per trip: YYYY_Country subfolders
+│   └── 02_Trip_Lists_and_Bookings/ # Tickets, bookings, itineraries per trip: YYYY_Country subfolders
 │
 ├── 08_HISTORICAL_LABS_AND_ARCHIVE/ # HISTORICAL DATA (10+ years)
 │   ├── 01_Grad_School_and_Student/ # From LABS: PhD studies, student projects, diagrams, schematics
 │   ├── 02_Employer_Early_Projects/ # Old work product from LABS (diagram/schematic photos are kept!)
-│   └── 03_Hobby_and_Misc/          # chgk, books, Garmin archive
+│   └── 03_Hobby_and_Misc/          # chgk, 01_Books_and_Courses, Garmin archive
 │
 └── 99_QUARANTINE_AND_REVIEW/       # Disputed files, "blind" names (42563.pdf, mpdf.pdf) needing review
 ```

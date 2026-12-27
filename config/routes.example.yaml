@@ -1,0 +1,28 @@
+# Routes for `./bin/vault content-plan` — a declarative replacement for one-off
+# sorting scripts. Copy to config/routes/<area>.yaml (gitignored) and edit.
+#
+#   ./bin/vault content-review --folder 04_MEDICAL --report reports/reviews/r.json [--recognize]
+#   ./bin/vault content-plan --report reports/reviews/r.json --routes config/routes/medical.yaml \
+#       [--recognition reports/reviews/r-recognition.json] [--write]
+#   ./bin/vault content-apply --report reports/reviews/r.json [--execute]
+
+# Ordered rules; the first match wins. `path_prefix` is matched against the
+# vault-relative path, `name` is a case-insensitive regex searched in the file
+# name. Each rule needs at least one of them.
+routes:
+  - name: '(?:CBC|urinalysis|blood test)'
+    path_prefix: '04_MEDICAL/'
+    folder: '04_MEDICAL/00_General_and_Checkups/01_Lab_Results'
+  - name: 'invoice'
+    path_prefix: '04_MEDICAL/03_Abdomen_and_GI/'
+    folder: '04_MEDICAL/12_Insurance_and_Claims'
+
+# Current file name -> description without date and extension. The date comes
+# from `dates`, then from DIAL `doc_date` in --recognition, then from the
+# existing YYYY-MM-DD_ prefix. DOCX/PDF pairs with one stem share the name.
+renames:
+  'scan_0001.pdf': 'Clinic_Blood_Test_CBC'
+
+# Optional forced document dates (YYYY-MM-DD) by current file name.
+dates:
+  'scan_0001.pdf': '2023-05-14'

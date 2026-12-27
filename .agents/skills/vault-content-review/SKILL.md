@@ -30,6 +30,9 @@ description: Review a vault folder by content and safely apply descriptive date-
    A fully matched in-vault archive is only a removal candidate: preserve its source
    archive and all source files, obtain explicit confirmation, then reconcile the
    missing indexed copy with the supported `reconcile-missing` workflow.
+   To find duplicate copies already in the vault, use `duplicates --perceptual
+   --report PATH`; fill `remove` for similar images only after viewing them and
+   run `--execute` only after explicit confirmation.
 3. Update only `suggested_file_name`, `suggested_folder` (vault-relative folder to move
    a file into, e.g. out of `99_QUARANTINE_AND_REVIEW`; `null` keeps it in place) and,
    for a verified folder rename, `suggested_folder_name`. Moves and folder renames go
@@ -44,6 +47,12 @@ description: Review a vault folder by content and safely apply descriptive date-
    private identifiers. Bare scanner labels, `заява2` and `шаблон` are not substantive
    descriptions; if content is unclear, keep the name and list its path for review.
    Use `null` to leave a file unchanged.
+   For many files, write routes, renames and dates into a git-ignored
+   `config/routes/<area>.yaml` (format: `config/routes.example.yaml`) and run
+   `./bin/vault content-plan --report <report> --routes <yaml> [--recognition <recognition-json>]`;
+   check the printed plan, then add `--write`. Do not write one-off Python scripts
+   for this. If DIAL calls failed (for example HTTP 429), run
+   `./bin/vault content-review --report <review-json> --retry-dial` before planning.
    Where a topic spans countries, prefer `01_UA`, `02_BG` and `03_AT` country
    subfolders when the country is supported by evidence; do not guess the country
    of ambiguous files or split an existing case or protected bundle.
@@ -82,7 +91,9 @@ description: Review a vault folder by content and safely apply descriptive date-
    signatures or infer all relationships between files. Files whose case is unclear
    must remain unassigned. If interrupted, inspect the private pending journal and
    use `signed-recover` in dry-run mode before confirming recovery. Directory
-   containers are not supported by this workflow.
+   records (DICOM sets, unpacked `.asice` folders) are moved with
+   `./bin/vault folder-move --id <record-id> --to <folder>`: dry-run first, then
+   `--execute` after confirmation.
 5. Check the private `-applied.json`, migration CSV, vault README and catalog. If a
    generated output failed to refresh, run `./bin/vault docs`; do not rerun the rename.
    Do not run `plan` merely to refresh an export. The index is authoritative for

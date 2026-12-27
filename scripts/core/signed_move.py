@@ -8,6 +8,7 @@ import os
 import re
 import sqlite3
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from scripts.core import bundle, common, db, naming
@@ -235,10 +236,15 @@ def create_review(
     for record in records:
         if record.status == "applied" and record.target_rel_path and record.target_file_name:
             indexed.setdefault(Path(record.target_rel_path) / record.target_file_name, []).append(record)
+    # Legacy records may point at an unpacked signature container directory; its
+    # contents belong to that record and stay with it.
+    containers = {root / relative for relative in indexed if (root / relative).is_dir()}
     paths: list[Path] = []
     for path in selected.rglob("*"):
         if path.is_symlink():
             raise SignedMoveError(f"Symlink in review scope: {path.relative_to(root)}")
+        if containers.intersection(path.parents):
+            continue
         if path.is_file() and path.name != "README.md":
             paths.append(path)
     detected = bundle.detect_bundles(paths)
@@ -812,6 +818,120 @@ def apply_review(
             f"Moves committed, but journal finalization failed; inspect {pending} and {applied}"
         ) from exc
     return len(moves), folder_names
+
+
+def move_folder_record(
+    conn: sqlite3.Connection,
+    config: dict,
+    record_id: int,
+    destination_folder: str,
+    *,
+    new_name: str | None = None,
+    execute: bool = False,
+) -> tuple[str, str, list[str]]:
+    """Validate or move one indexed directory record (DICOM set, unpacked `.asice`) as a whole.
+
+    The directory is renamed atomically without overwriting; its size must still match the index.
+
+    Args:
+        conn: Open vault index.
+        config: Loaded vault configuration.
+        record_id: ID of an applied record that points at a vault directory.
+        destination_folder: Vault-relative parent folder for the directory.
+        new_name: Optional new directory name; keeps the current name when omitted.
+        execute: Apply the move when true; otherwise only validate.
+
+    Returns:
+        Current and new vault-relative paths and the folders to create or created.
+
+    Raises:
+        SignedMoveError: If the record, directory, or destination is unsafe.
+        OSError: If the move or journal write fails.
+    """
+    root = common.get_vault_root(config)
+    record = db.get_by_id(conn, record_id)
+    if record is None or record.status != "applied" or not record.target_rel_path or not record.target_file_name:
+        raise SignedMoveError("Record is not an applied vault copy")
+    relative = Path(record.target_rel_path) / record.target_file_name
+    source = _checked(root, _relative(relative.as_posix()))
+    if not source.is_dir():
+        raise SignedMoveError(f"Record does not point at a directory: {relative}")
+    for path in source.rglob("*"):
+        if path.is_symlink():
+            raise SignedMoveError(f"Symlink inside directory record: {path.relative_to(root)}")
+    if common.dir_size(source) != record.size_bytes:
+        raise SignedMoveError(f"Directory size does not match the index: {relative}")
+    name = new_name or source.name
+    if "/" in name or name in (".", ".."):
+        raise SignedMoveError("Invalid directory name")
+    destination = _checked(root, _relative(destination_folder) / name)
+    if destination == source or source in destination.parents:
+        raise SignedMoveError("Destination must be outside the directory itself")
+    parent = destination.parent
+    for ancestor in (parent, *parent.parents):
+        if ancestor == root:
+            break
+        if ancestor.exists() and not ancestor.is_dir():
+            raise SignedMoveError(f"Destination parent is not a directory: {ancestor.relative_to(root)}")
+    if destination.exists() or (parent.is_dir() and any(
+        child.name.casefold() == name.casefold() for child in parent.iterdir()
+    )):
+        raise SignedMoveError(f"Destination collision: {destination.relative_to(root)}")
+    folders = sorted(
+        (folder for folder in (parent, *parent.parents) if folder != root and folder.is_relative_to(root)
+         and not folder.exists()),
+        key=lambda path: len(path.parts),
+    )
+    folder_names = [folder.relative_to(root).as_posix() for folder in folders]
+    new_relative = destination.relative_to(root).as_posix()
+    if not execute:
+        return relative.as_posix(), new_relative, folder_names
+
+    created: list[Path] = []
+    moved = False
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        for folder in folders:
+            folder.mkdir()
+            created.append(folder)
+            _sync_directory(folder.parent)
+        _exclusive_move(source, destination)
+        moved = True
+        _sync_directory(source.parent)
+        _sync_directory(destination.parent)
+        cursor = conn.execute(
+            "UPDATE files SET target_rel_path = ?, target_file_name = ?, "
+            "classification_source = 'manual', confidence = 1.0 "
+            "WHERE id = ? AND status = 'applied' AND target_rel_path = ? AND target_file_name = ?",
+            (str(parent.relative_to(root)), name, record_id, record.target_rel_path, record.target_file_name),
+        )
+        if cursor.rowcount != 1:
+            raise SignedMoveError(f"Index changed during apply: {relative}")
+        conn.commit()
+    except (OSError, sqlite3.Error, SignedMoveError) as exc:
+        errors: list[str] = []
+        try:
+            conn.rollback()
+        except sqlite3.Error as rollback_error:
+            errors.append(str(rollback_error))
+        if moved:
+            try:
+                _exclusive_move(destination, source)
+            except (OSError, SignedMoveError) as rollback_error:
+                errors.append(str(rollback_error))
+        for folder in reversed(created):
+            try:
+                folder.rmdir()
+            except OSError as rollback_error:
+                errors.append(str(rollback_error))
+        detail = f"; rollback errors: {'; '.join(errors)}" if errors else "; changes rolled back"
+        raise SignedMoveError(f"Directory move failed{detail}") from exc
+    _write_private(
+        common.report_path("reviews", f"folder-move-{record_id}-{datetime.now():%Y%m%d-%H%M%S}-applied.json"),
+        {"version": 1, "record_id": record_id, "current_path": relative.as_posix(),
+         "applied_path": new_relative, "size_bytes": record.size_bytes},
+    )
+    return relative.as_posix(), new_relative, folder_names
 
 
 def recover_pending(

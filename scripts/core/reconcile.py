@@ -161,11 +161,7 @@ def apply_review(conn: sqlite3.Connection, config: dict, report: Path) -> tuple[
         if current != payload["entries"]:
             raise ReconcileError("Missing files or index changed since review; create a new report")
         for item in current:
-            conn.execute(
-                "INSERT OR IGNORE INTO suppressed_content (sha256, origin_file_id) VALUES (?, ?)",
-                (item["sha256"], item["id"]),
-            )
-            conn.execute("UPDATE files SET status = 'suppressed' WHERE id = ? AND status = 'applied'", (item["id"],))
+            db.record_deleted_copy(conn, item["id"], item["sha256"])
         additional = db.suppress_deleted_content(conn)
         conn.commit()
     except (sqlite3.Error, ReconcileError):

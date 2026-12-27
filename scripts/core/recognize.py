@@ -872,3 +872,30 @@ def recognize_files(
             isinstance(confidence, (int, float)) and confidence >= threshold
         )
     return results
+
+
+def retry_failed(root: Path, payload: dict[str, Any], config: dict) -> tuple[int, int]:
+    """Re-run DIAL, one file at a time, only for items whose previous call failed.
+
+    Items that failed were already cleared for DIAL by the original run, so the
+    `never_send_to_llm` decision is not repeated here.
+
+    Args:
+        root: Vault root.
+        payload: Parsed `<report>-recognition.json`; failed items are replaced in place.
+        config: Loaded vault configuration.
+
+    Returns:
+        Number of retried items and number still failing.
+    """
+    failed = [index for index, item in enumerate(payload.get("items", [])) if item.get("dial_error")]
+    if not failed:
+        return 0, 0
+    serial = {**config, "recognition": {**(config.get("recognition") or {}), "workers": 1}}
+    paths = [(root / payload["items"][index]["path"], True) for index in failed]
+    for path, _ in paths:
+        if not path.resolve().is_relative_to(root.resolve()) or not path.is_file():
+            raise RecognitionError(f"Recognition item is not a vault file: {path}")
+    for index, result in zip(failed, recognize_files(root, paths, serial, use_dial=True)):
+        payload["items"][index] = result
+    return len(failed), sum(1 for index in failed if payload["items"][index].get("dial_error"))

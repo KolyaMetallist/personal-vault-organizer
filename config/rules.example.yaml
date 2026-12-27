@@ -63,39 +63,39 @@ categories:
   - id: Example_Bank_B_statements
     patterns:
       - '(?<![^\W\d_])Example_Bank_B(?![^\W\d_])'
-    target_rel_path: '02_FINANCE_AND_TAX/01_Bank_Statements/07_Example_Bank_B'
+    target_rel_path: '02_FINANCE_AND_TAX/01_Banks/05_Example_Bank_B/01_Statements'
     media_class: document
 
   - id: employer_leave_requests
     patterns:
       - '(?=.*employer)(?=.*(?:leave|отпуск))'
-    target_rel_path: '06_WORK_AND_EDUCATION/02_Employer_and_Career/06_Leave_Requests'
+    target_rel_path: '06_WORK_AND_EDUCATION/02_Career/01_Employer_A/02_Country_B/03_Leave_Requests'
     media_class: document
 
   - id: employer_employee_data_notice
     patterns:
       - 'Протокол обробки даних працівника\.txt'
-    target_rel_path: '06_WORK_AND_EDUCATION/02_Employer_and_Career'
+    target_rel_path: '06_WORK_AND_EDUCATION/02_Career/01_Employer_A'
     media_class: document
     security_flag: never_send_to_llm
 
   - id: employer_business_travel
     patterns:
       - '(?=.*employer)(?=.*(?:travel|trip|командиров))'
-    target_rel_path: '06_WORK_AND_EDUCATION/02_Employer_and_Career/07_Business_Travel'
+    target_rel_path: '06_WORK_AND_EDUCATION/02_Career/01_Employer_A/03_Business_Trips'
     media_class: document
 
   - id: ukraine_pension_exports
     patterns:
       - '(?:^|/)(?:docs/bc(?:/pension)?|Documents/bank/medical)/\d{10,}_\d{12}_(?:ok5|ok7|insurwrkex|dodatok06|info_tk01|vytyag)\.pdf$'
-    target_rel_path: '02_FINANCE_AND_TAX/07_Pension_and_Social/01_UA'
+    target_rel_path: '02_FINANCE_AND_TAX/06_Pension_and_Social/01_UA'
     media_class: document
     override_learned_route: true
 
   - id: bulgaria_pension_application
     patterns:
       - '(?:^|/)docs/bc/pension/[^/]*Prilo(?:j|zh)enie19[^/]*\.pdf$'
-    target_rel_path: '02_FINANCE_AND_TAX/07_Pension_and_Social/02_BG'
+    target_rel_path: '02_FINANCE_AND_TAX/06_Pension_and_Social/02_BG'
     media_class: document
     override_learned_route: true
 
@@ -105,28 +105,28 @@ categories:
       - '(?:^|/)Documents/bank/credit_(?:history|score)_\d{10}_\d{8}\.pdf$'
       - '(?:^|/)Documents/bank/report_cr_\d{10}(?:_\d{8})?\.pdf$'
       - '(?:^|/)Documents/bank/кредитное_бюро довідка(?: copy)?\.pdf$'
-    target_rel_path: '02_FINANCE_AND_TAX/11_Credit_History/01_UA'
+    target_rel_path: '02_FINANCE_AND_TAX/07_Credit_History/01_UA'
     media_class: document
     override_learned_route: true
 
   - id: bulgarian_credit_register
     patterns:
       - '(?:^|/)Documents/bank/example_credit_register\.pdf$'
-    target_rel_path: '02_FINANCE_AND_TAX/11_Credit_History/02_BG'
+    target_rel_path: '02_FINANCE_AND_TAX/07_Credit_History/02_BG'
     media_class: document
     override_learned_route: true
 
   - id: bank_account_details_iban_report
     patterns:
       - '(?:^|/)Downloads/(?:\d{8}_)?IBAN_Report_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}_1\.pdf$'
-    target_rel_path: '02_FINANCE_AND_TAX/08_Bank_Account_Details'
+    target_rel_path: '02_FINANCE_AND_TAX/01_Banks/01_example_bank_g/03_Account_Details'
     media_class: document
     override_learned_route: true
 
   - id: Example_Bank_A_account_statements
     patterns:
       - '(?:^|/)Documents/bank/Example_Bank_A/(?:account-statement_[^/]+|statement_of_fees)\.pdf$'
-    target_rel_path: '02_FINANCE_AND_TAX/01_Bank_Statements/01_Example_Bank_A'
+    target_rel_path: '02_FINANCE_AND_TAX/01_Banks/08_Example_Bank_A/01_Statements'
     media_class: document
     override_learned_route: true
 
@@ -134,34 +134,34 @@ categories:
     patterns:
       - '(?=[^/]*(?:Example_Bank_G|Примерный_банк))(?=[^/]*(?:statement|извлечение))[^/]+\.pdf$'
       - '(?:^|/)Documents/bank/Example_Bank_G/BG\d{2}[A-Z]{4}[A-Z0-9]+\s*-\s*\d{2}\.\d{2}\.\d{4}\s*-\s*\d{2}\.\d{2}\.\d{4}\.pdf$'
-    target_rel_path: '02_FINANCE_AND_TAX/01_Bank_Statements/02_example_bank_g'
+    target_rel_path: '02_FINANCE_AND_TAX/01_Banks/01_example_bank_g/01_Statements'
     media_class: document
     override_learned_route: true
 
   - id: Example_Payment_Provider_account_statements
     patterns:
       - '(?:^|/)Downloads/Example_Payment_Provider[ _-]*Statement[^/]*\.pdf(?:\.pdf)?$'
-    target_rel_path: '02_FINANCE_AND_TAX/01_Bank_Statements/03_Example_Payment_Provider'
+    target_rel_path: '02_FINANCE_AND_TAX/01_Banks/02_Example_Payment_Provider/01_Statements'
     media_class: document
     override_learned_route: true
 
   - id: Example_Bank_E_complaints
     patterns:
       - '(?=.*TBI)(?=.*(?:complaint|жалоба|жалба))'
-    target_rel_path: '02_FINANCE_AND_TAX/09_Bank_Correspondence_and_Complaints/06_Example_Bank_E'
+    target_rel_path: '02_FINANCE_AND_TAX/01_Banks/03_Example_Bank_E/04_Correspondence_and_Complaints'
     media_class: document
 
   - id: Example_Bank_A_account_confirmations
     patterns:
       - '(?:^|/)Documents/bank/Example_Bank_A/(?:card_confirmation|transaction-confirmation-report_[a-z]{2}-[a-z]{2}_[a-f0-9]{6})\.pdf$'
-    target_rel_path: '02_FINANCE_AND_TAX/10_Bank_Account_Documents/01_Example_Bank_A'
+    target_rel_path: '02_FINANCE_AND_TAX/01_Banks/08_Example_Bank_A/02_Account_Documents'
     media_class: document
     override_learned_route: true
 
   - id: austrian_bank_account_documents
     patterns:
       - '(?=.*Example_Bank_F)(?=.*(?:austria|österreich))(?=.*(?:Kontovertrag|KontoBasis|Preisblatt|account[\s_]+agreement))'
-    target_rel_path: '02_FINANCE_AND_TAX/10_Bank_Account_Documents/06_Example_Bank_F_AT'
+    target_rel_path: '02_FINANCE_AND_TAX/01_Banks/07_Example_Bank_F_AT/02_Account_Documents'
     media_class: document
     override_learned_route: true
 
@@ -181,7 +181,7 @@ categories:
   - id: amazon_purchase_documents
     patterns:
       - '(?:^|/)(?:Documents/other|Downloads|docs/receipts)/(?=[^/]*amazon)(?=[^/]*(?:invoice|receipt|order|return))[^/]+\.pdf$'
-    target_rel_path: '02_FINANCE_AND_TAX/06_Receipts_and_Invoices/02_Amazon'
+    target_rel_path: '02_FINANCE_AND_TAX/05_Receipts_and_Invoices/02_Amazon'
     media_class: document
     override_learned_route: true
 
@@ -267,7 +267,7 @@ categories:
   - id: digital_asset_account_docs
     patterns:
       - 'bybit_(?:form|questionnaire)'
-    target_rel_path: '02_FINANCE_AND_TAX/10_Bank_Account_Documents/05_Digital_Asset_Platforms'
+    target_rel_path: '02_FINANCE_AND_TAX/01_Banks/11_Example_Digital_Asset_Platform/02_Account_Documents'
     media_class: document
     security_flag: never_send_to_llm
 
@@ -275,7 +275,7 @@ categories:
     patterns:
       - '(?<![^\W\d_])BankA(?![^\W\d_])'
       - '(?<![^\W\d_])BankB(?![^\W\d_])'
-    target_rel_path: '02_FINANCE_AND_TAX/01_Bank_Statements'
+    target_rel_path: '02_FINANCE_AND_TAX/01_Banks'
     media_class: document
 
   - id: salary_and_income
@@ -293,20 +293,20 @@ categories:
   - id: bulstrad_travel_insurance
     patterns:
       - 'Bulstrad'
-    target_rel_path: '02_FINANCE_AND_TAX/05_Insurance/02_BG'
+    target_rel_path: '02_FINANCE_AND_TAX/04_Insurance/02_BG'
     media_class: document
 
   - id: insurance
     patterns:
       - 'InsurerA'
       - 'GreenCard'
-    target_rel_path: '02_FINANCE_AND_TAX/05_Insurance'
+    target_rel_path: '02_FINANCE_AND_TAX/04_Insurance'
     media_class: document
 
   - id: receipts_and_invoices
     patterns:
       - 'Amazon'
-    target_rel_path: '02_FINANCE_AND_TAX/06_Receipts_and_Invoices'
+    target_rel_path: '02_FINANCE_AND_TAX/05_Receipts_and_Invoices'
     media_class: document
 
   - id: propertya_osbb
@@ -321,7 +321,7 @@ categories:
       - '(?=.*propertya)(?=.*ремонт)'
       - '(?=.*propertya)(?=.*studio)'
       - '(?=.*propertya)(?=.*схем)'
-    target_rel_path: '03_PROPERTY_AND_AUTO/01_PropertyA/02_Renovation_and_Plan'
+    target_rel_path: '03_PROPERTY_AND_AUTO/01_PropertyA/02_Renovation_and_Plan/02_Projects_and_Docs'
     media_class: diagram_or_repair_photo
 
   - id: propertya_utilities
@@ -370,19 +370,19 @@ categories:
   - id: deceased_family_member_pension_pfu
     patterns:
       - 'ЗверненняПФУ'
-    target_rel_path: '05_FAMILY_AND_LEGACY/01_Deceased_Family_Member/02_Pension_PFU_Appeals'
+    target_rel_path: '05_FAMILY_AND_LEGACY/01_Deceased_Family_Member/02_PFU_Burial_Benefit_Case/01_PFU_Appeals'
     media_class: document
 
   - id: deceased_family_member_court
     patterns:
       - 'COURT_CASE_NUMBER_PLACEHOLDER'
-    target_rel_path: '05_FAMILY_AND_LEGACY/01_Deceased_Family_Member/03_Court_Case'
+    target_rel_path: '05_FAMILY_AND_LEGACY/01_Deceased_Family_Member/02_PFU_Burial_Benefit_Case/02_Court_Case'
     media_class: document
 
   - id: deceased_family_member_taxes_ua
     patterns:
       - 'ГУГНСХО'
-    target_rel_path: '05_FAMILY_AND_LEGACY/01_Deceased_Family_Member/04_Taxes_UA'
+    target_rel_path: '05_FAMILY_AND_LEGACY/01_Deceased_Family_Member/03_Taxes_UA'
     media_class: document
 
   - id: deceased_family_member_identity_fallback
@@ -412,7 +412,7 @@ categories:
   - id: employer_career
     patterns:
       - 'employerTemplates'
-    target_rel_path: '06_WORK_AND_EDUCATION/02_Employer_and_Career'
+    target_rel_path: '06_WORK_AND_EDUCATION/02_Career/01_Employer_A'
     media_class: document
 
   - id: certificates
