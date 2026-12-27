@@ -272,10 +272,13 @@ def _supersede_rows_inside_opaque_folders(conn: sqlite3.Connection, records: lis
     Returns:
         The number of rows stood down.
     """
+    # Indexed ancestors identify a directory row even after its source was deleted.
+    indexed_parents = {str(parent) for record in records for parent in Path(record.source_path).parents}
     roots = [
         (f"{record.source_path.rstrip('/')}/", record)
         for record in records
-        if record.status in ("planned", "applied") and Path(record.source_path).is_dir()
+        if record.status in ("planned", "applied")
+        and (record.source_path.rstrip("/") in indexed_parents or Path(record.source_path).is_dir())
     ]
     if not roots:
         return 0

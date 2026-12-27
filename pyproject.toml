@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "personal-vault-organizer"
-version = "0.3.0"
+version = "0.3.1"
 description = "A local-first CLI for safely organizing personal files"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"

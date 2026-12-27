@@ -121,6 +121,33 @@ class PlanSecurityRegressionTests(unittest.TestCase):
         self.assertEqual(dial.call_args.args[0], [{key: item[key] for key in sent_fields} for item in items])
         self.assertEqual(sum(proposal["file_count"] for proposal in proposals), 2)
 
+    def test_children_of_applied_opaque_root_stay_inside_after_source_is_deleted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            deleted = root / "deleted_source" / "MRI"
+            conn = db.connect(root / "test.db")
+            try:
+                for path, digest in ((deleted, None), (deleted / "A" / "Z01", "child")):
+                    db.upsert_file_record(
+                        conn,
+                        db.FileRecord(
+                            source_id="example",
+                            source_path=str(path),
+                            file_name=path.name,
+                            ext="",
+                            size_bytes=1,
+                            sha256=digest,
+                        ),
+                    )
+                root_id = next(db.iter_all(conn)).id
+                db.update_fields(conn, root_id, status="applied", target_rel_path="04_MEDICAL", target_file_name="MRI")
+                with patch.object(common, "get_repo_root", return_value=root):
+                    plan.build_plan(conn, {"dial_api": {"enabled": False}}, {"categories": []}, {})
+                statuses = [record.status for record in db.iter_all(conn)]
+            finally:
+                conn.close()
+        self.assertEqual(statuses, ["applied", "inside_bundle"])
+
     def test_security_flows_across_opaque_bundle_and_duplicate(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)

@@ -11,6 +11,7 @@ Every `.command` shortcut in `scripts/shortcuts/` is a thin wrapper around
 - [Directory records](#directory-records)
 - [Reconcile manually deleted copies](#reconcile-manually-deleted-copies)
 - [Find duplicates inside the vault](#find-duplicates-inside-the-vault)
+- [Retire migrated sources](#retire-migrated-sources)
 - [Recover the index](#recover-the-index)
 - [Recognition stack](#recognition-stack)
 
@@ -199,6 +200,15 @@ resized `_Large` copies). `duplicates` reviews the vault itself:
 - `--execute` re-hashes every listed path, refuses changed content, deletes the
   `remove` paths and records the same content tombstones as `reconcile-missing`,
   so later scans do not bring the copies back. There is no undo.
+
+## Retire migrated sources
+
+Before deleting original folders, confirm by SHA-256 that every file is either in
+`MyVault/` or a recorded deleted duplicate; media and junk excluded by the filter
+are not copied. Move originals to the Trash rather than deleting them, then set
+`enabled: false` for those sources in `config/config.local.yaml` so `scan` does
+not report missing paths. Applied rows, tombstones and directory records stay in
+the index, so later `plan` runs keep their state.
 
 ## Recover the index
 
