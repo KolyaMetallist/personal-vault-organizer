@@ -340,7 +340,7 @@ def _sync_target_unchecked(
     if target == "gdrive":
         cfg = sync_targets_cfg["gdrive"]
         dest = f"{cfg['rclone_remote']}:{cfg['target_root']}"
-        cmd = ["rclone", "sync", str(vault_root), dest]
+        cmd = ["rclone", "sync", str(vault_root), dest, *common.rclone_password_args(config)]
         if not execute:
             cmd.append("--dry-run")
         return _run_sync_command(target, cmd, execute)
@@ -348,7 +348,7 @@ def _sync_target_unchecked(
     if target == "onedrive":
         cfg = sync_targets_cfg["onedrive"]
         dest = f"{cfg['rclone_remote']}:{cfg['target_root']}"
-        cmd = ["rclone", "sync", str(vault_root), dest, "--ignore-case"]
+        cmd = ["rclone", "sync", str(vault_root), dest, "--ignore-case", *common.rclone_password_args(config)]
         if not execute:
             cmd.append("--dry-run")
         rules = common.load_rules()

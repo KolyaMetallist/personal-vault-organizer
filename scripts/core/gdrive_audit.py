@@ -20,6 +20,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -112,7 +113,9 @@ def _looks_shared_with_me(entry: dict) -> bool:
     return bool(entry.get("Shared"))
 
 
-def list_drive_entries(remote_name: str, include_shared: bool = False) -> list[dict]:
+def list_drive_entries(
+    remote_name: str, include_shared: bool = False, rclone_args: Sequence[str] = ()
+) -> list[dict]:
     """List every file and folder in a configured rclone Google Drive remote.
 
     Runs `rclone lsjson --hash -R <remote_name>:` as a subprocess. This only ever talks
@@ -125,6 +128,7 @@ def list_drive_entries(remote_name: str, include_shared: bool = False) -> list[d
             look like they are not part of "My Drive" (see `_looks_shared_with_me`). This
             is explicitly best-effort, not authoritative: the exact behavior depends on
             how the remote itself was configured, which this function cannot inspect.
+        rclone_args: Extra global rclone flags, e.g. from `common.rclone_password_args`.
 
     Returns:
         Parsed JSON entries as returned by `rclone lsjson`, each a dict with at least
@@ -140,7 +144,7 @@ def list_drive_entries(remote_name: str, include_shared: bool = False) -> list[d
             "The 'rclone' command was not found on PATH. Install rclone and configure a "
             "'drive' remote with `rclone config` before running gdrive-audit."
         )
-    command = ["rclone", "lsjson", "--hash", "-R", f"{remote_name}:"]
+    command = ["rclone", "lsjson", "--hash", "-R", f"{remote_name}:", *rclone_args]
     try:
         result = subprocess.run(command, capture_output=True, text=True, check=False)
     except OSError as exc:
@@ -368,13 +372,16 @@ def _run_rclone_copy(args: list[str]) -> None:
         raise GdriveAuditError(f"rclone copy failed: {result.stderr.strip()}")
 
 
-def _copy_binary_entry(entry: dict, remote_name: str, staging_root: Path) -> bool:
+def _copy_binary_entry(
+    entry: dict, remote_name: str, staging_root: Path, rclone_args: Sequence[str] = ()
+) -> bool:
     """Copy one binary Drive file into the staging folder, preserving its Drive path.
 
     Args:
         entry: A `binary_unique_in_drive` entry.
         remote_name: Name of the `rclone config`-registered Drive remote.
         staging_root: `00_Inbox_Staging/from_gdrive_legacy` under the vault root.
+        rclone_args: Extra global rclone flags, e.g. from `common.rclone_password_args`.
 
     Returns:
         True if the copy succeeded, False if it was skipped after a failure.
@@ -385,20 +392,23 @@ def _copy_binary_entry(entry: dict, remote_name: str, staging_root: Path) -> boo
         print(f"gdrive-audit: skipping unsafe or empty Drive path {drive_path!r}", file=sys.stderr)
         return False
     try:
-        _run_rclone_copy(["rclone", "copy", f"{remote_name}:{drive_path}", str(dest_dir)])
+        _run_rclone_copy(["rclone", "copy", f"{remote_name}:{drive_path}", str(dest_dir), *rclone_args])
     except (GdriveAuditError, OSError) as exc:
         print(f"gdrive-audit: skipping {drive_path!r}: {exc}", file=sys.stderr)
         return False
     return True
 
 
-def _export_native_entry(entry: dict, remote_name: str, staging_root: Path) -> bool:
+def _export_native_entry(
+    entry: dict, remote_name: str, staging_root: Path, rclone_args: Sequence[str] = ()
+) -> bool:
     """Export one native Google Doc/Sheet/Slide and write its sidecar JSON.
 
     Args:
         entry: A `google_native_unique` entry.
         remote_name: Name of the `rclone config`-registered Drive remote.
         staging_root: `00_Inbox_Staging/from_gdrive_legacy` under the vault root.
+        rclone_args: Extra global rclone flags, e.g. from `common.rclone_password_args`.
 
     Returns:
         True if the export succeeded, False if it was skipped (unsupported MIME type,
@@ -414,7 +424,14 @@ def _export_native_entry(entry: dict, remote_name: str, staging_root: Path) -> b
         return False
     try:
         _run_rclone_copy(
-            ["rclone", "copy", f"--drive-export-formats={export_ext}", f"{remote_name}:{drive_path}", str(dest_dir)]
+            [
+                "rclone",
+                "copy",
+                f"--drive-export-formats={export_ext}",
+                f"{remote_name}:{drive_path}",
+                str(dest_dir),
+                *rclone_args,
+            ]
         )
     except (GdriveAuditError, OSError) as exc:
         print(f"gdrive-audit: skipping export of {drive_path!r}: {exc}", file=sys.stderr)
@@ -444,18 +461,20 @@ def download_unique_files(classified: ClassifiedEntries, remote_name: str, confi
     Args:
         classified: Buckets produced by `classify_drive_entries`.
         remote_name: Name of the `rclone config`-registered Drive remote.
-        config: Loaded configuration, used to resolve the vault root.
+        config: Loaded configuration, used to resolve the vault root and the
+            optional rclone config password source.
 
     Returns:
         Total count of files successfully downloaded or exported.
     """
     staging_root = common.get_vault_root(config) / "00_Inbox_Staging" / "from_gdrive_legacy"
+    rclone_args = common.rclone_password_args(config)
     downloaded = 0
     for entry in classified.binary_unique_in_drive:
-        if _copy_binary_entry(entry, remote_name, staging_root):
+        if _copy_binary_entry(entry, remote_name, staging_root, rclone_args):
             downloaded += 1
     for entry in classified.google_native_unique:
-        if _export_native_entry(entry, remote_name, staging_root):
+        if _export_native_entry(entry, remote_name, staging_root, rclone_args):
             downloaded += 1
     return downloaded
 
@@ -491,7 +510,9 @@ def run_gdrive_audit(
             "'gdrive_legacy' section (see config/config.local.example.yaml)."
         )
 
-    entries = list_drive_entries(remote_name, include_shared=include_shared)
+    entries = list_drive_entries(
+        remote_name, include_shared=include_shared, rclone_args=common.rclone_password_args(config)
+    )
     classified = classify_drive_entries(conn, entries)
     csv_path, html_path = write_gdrive_audit_reports(classified, config)
 

@@ -44,6 +44,13 @@ gdrive_legacy:
   rclone_remote: "gdrive_legacy"
   include_shared: false
 
+# Optional: password for an encrypted rclone.conf, read by rclone from the
+# macOS Keychain via `security find-generic-password`. Omit when rclone.conf
+# is not encrypted or RCLONE_PASSWORD_COMMAND is already set.
+# rclone:
+#   password_keychain_service: "shell.RCLONE_CONFIG_PASS"
+#   password_keychain_account: "shell"
+
 # Backup/sync targets used by `vault sync`. Every target defaults to a
 # dry-run; pass --execute to actually transfer data.
 sync_targets:

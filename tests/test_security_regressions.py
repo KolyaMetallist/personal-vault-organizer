@@ -343,5 +343,27 @@ class SyncSecurityRegressionTests(unittest.TestCase):
         self.assertIn("--dry-run", cmd)
 
 
+class RclonePasswordCommandTests(unittest.TestCase):
+    """Keep the rclone config password in the Keychain, out of process memory and logs."""
+
+    def test_keychain_entry_becomes_password_command_for_gdrive_sync(self) -> None:
+        config = {
+            "vault_root": "/tmp/vault",
+            "rclone": {"password_keychain_service": "shell.RCLONE_CONFIG_PASS", "password_keychain_account": "shell"},
+            "sync_targets": {"gdrive": {"rclone_remote": "remote", "target_root": "Vault"}},
+        }
+        with patch.object(sync, "_run_sync_command", side_effect=lambda target, cmd, execute: cmd):
+            cmd = sync.sync_target(config, "gdrive")
+        expected = "security find-generic-password -a shell -s shell.RCLONE_CONFIG_PASS -w"
+        self.assertEqual(cmd[cmd.index("--password-command") + 1], expected)
+        self.assertIn("--dry-run", cmd)
+
+    def test_missing_section_adds_nothing_and_unsafe_names_are_rejected(self) -> None:
+        self.assertEqual(common.rclone_password_args({}), [])
+        for bad in ("name with space", "a;rm -rf ~", '"quoted"'):
+            with self.assertRaises(common.VaultConfigError):
+                common.rclone_password_args({"rclone": {"password_keychain_service": bad}})
+
+
 if __name__ == "__main__":
     unittest.main()

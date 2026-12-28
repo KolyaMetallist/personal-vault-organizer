@@ -372,6 +372,45 @@ def read_keychain_secret(service_name: str) -> str | None:
     return secret or None
 
 
+_KEYCHAIN_NAME_RE = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def rclone_password_args(config: dict) -> list[str]:
+    """Build rclone flags that read an encrypted rclone.conf password from the Keychain.
+
+    rclone runs `security find-generic-password` itself, so the password never
+    passes through this process or the shell environment.
+
+    Args:
+        config: Loaded configuration; reads the optional `rclone` section with
+            `password_keychain_service` and `password_keychain_account`.
+
+    Returns:
+        `["--password-command", "<security ...>"]`, or an empty list when no
+        Keychain service is configured (unencrypted config or
+        `RCLONE_PASSWORD_COMMAND` set in the environment).
+
+    Raises:
+        VaultConfigError: If a Keychain name contains characters other than
+            letters, digits, `.`, `_` or `-`.
+    """
+    rclone_cfg = config.get("rclone") or {}
+    service = rclone_cfg.get("password_keychain_service")
+    if not service:
+        return []
+    account = rclone_cfg.get("password_keychain_account")
+    for value in (service, account):
+        if value is not None and not (isinstance(value, str) and _KEYCHAIN_NAME_RE.fullmatch(value)):
+            raise VaultConfigError(
+                "rclone.password_keychain_service and password_keychain_account may only contain "
+                "letters, digits, '.', '_' and '-'."
+            )
+    command = ["security", "find-generic-password", "-s", service, "-w"]
+    if account:
+        command[2:2] = ["-a", account]
+    return ["--password-command", " ".join(command)]
+
+
 def disk_space_guard(target_path: Path, required_bytes: int, *, label: str = "") -> None:
     """Ensure a volume has enough free space before a write-heavy operation.
 

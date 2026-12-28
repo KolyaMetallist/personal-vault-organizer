@@ -89,6 +89,20 @@ created until needed.
 Google Drive sync uses `rclone sync` and can remove destination items that are
 absent locally. Inspect the dry-run and target path before executing it.
 
+If `rclone.conf` is encrypted (`rclone config encryption set`), store its
+password in the macOS Keychain and name that entry in `config.local.yaml`:
+
+```yaml
+rclone:
+  password_keychain_service: "shell.RCLONE_CONFIG_PASS"
+  password_keychain_account: "shell"  # optional
+```
+
+`sync` and `gdrive-audit` then pass `--password-command "security
+find-generic-password ..."` to rclone, so they also work without a shell
+environment, for example from launchd. Without this section rclone falls back
+to `RCLONE_PASSWORD_COMMAND` or an interactive prompt.
+
 ## Scan selected files
 
 To scan particular files without scanning all paths that share a source ID,
