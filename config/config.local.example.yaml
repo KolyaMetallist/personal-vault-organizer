@@ -57,11 +57,25 @@ sync_targets:
   gdrive:
     rclone_remote: "gdrive_legacy"
     target_root: "My Drive/PersonalVault_v1"
+  # Optional standalone archive mirror. It is never included in an implicit
+  # `vault sync` while `source_path` is set; select it by its configured name.
+  # rclone's Google Drive path is relative to the remote root, so "LABS"
+  # appears as My Drive/LABS in Google Drive.
+  # labs_archive:
+  #   source_path: "/Volumes/250/LABS"
+  #   rclone_remote: "gdrive_legacy"
+  #   target_root: "LABS"
+  #   include_in_all: false
   onedrive:
     rclone_remote: "onedrive_work"
     target_root: "PersonalVault_v1"
+    ignore_case: true
+    exclude_rules:
+      - never_sync_to_onedrive
+      - never_send_to_llm
   ext250:
     mount_path: "/Volumes/EXT250"
+    target_root: "PersonalVault_v1"
   nas:
     host: "nas.example.lan"
     port: 22

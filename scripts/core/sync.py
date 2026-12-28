@@ -21,8 +21,8 @@ from pathlib import Path, PurePosixPath
 
 from scripts.core import common
 
-_SYNC_TARGETS: tuple[str, ...] = ("gdrive", "onedrive", "ext250", "nas")
 _NAS_PROBE_TIMEOUT_SECONDS = 3.0
+_SYNC_TARGET_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 _RCLONE_TRANSFERRED_RE = re.compile(r"^Transferred:\s*(\d+)\s*/\s*\d+,\s*\d+%\s*$", re.MULTILINE)
 _REGEX_METACHAR_RE = re.compile(r"\\.|[.^$+?{}\[\]()|]")
@@ -33,7 +33,7 @@ class SyncResult:
     """Outcome of syncing the vault to one backup target.
 
     Attributes:
-        target: One of `gdrive`, `onedrive`, `ext250`, `nas`.
+        target: Configured sync target name.
         executed: True if a real transfer ran; False for a dry-run or a skip.
         files_would_transfer: Best-effort count parsed from the tool's own
             summary output. 0 if parsing failed or the sync was skipped.
@@ -163,8 +163,8 @@ def _parse_rclone_transferred(output: str) -> int:
     Returns:
         The parsed count, or 0 if the summary line was not found.
     """
-    match = _RCLONE_TRANSFERRED_RE.search(output)
-    return int(match.group(1)) if match else 0
+    matches = _RCLONE_TRANSFERRED_RE.findall(output)
+    return int(matches[-1]) if matches else 0
 
 
 def _parse_rsync_transferred(output: str) -> int:
@@ -193,11 +193,12 @@ def _parse_rsync_transferred(output: str) -> int:
     return count
 
 
-def _protected_path_filters(config: dict) -> list[str]:
+def _protected_path_filters(config: dict, security_flags: list[str]) -> list[str]:
     """Read protected destinations from the existing database without creating one.
 
     Args:
         config: Parsed local configuration.
+        security_flags: Database security flags that should be excluded.
 
     Returns:
         Rooted rclone exclusions for protected files and directory contents.
@@ -205,12 +206,19 @@ def _protected_path_filters(config: dict) -> list[str]:
     Raises:
         SyncSafetyError: If the database or a required destination is invalid.
     """
+    if not security_flags:
+        return []
+    if not all(isinstance(flag, str) and flag for flag in security_flags):
+        raise SyncSafetyError("Configured protected flags must be non-empty strings.")
+
     db_path = common.get_db_path(config)
     try:
         with closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)) as conn:
+            placeholders = ", ".join("?" for _ in security_flags)
             rows = conn.execute(
                 "SELECT target_rel_path, target_file_name, status FROM files "
-                "WHERE security_flag IN ('never_sync_to_onedrive', 'never_send_to_llm')"
+                f"WHERE security_flag IN ({placeholders})",
+                tuple(security_flags),
             ).fetchall()
     except sqlite3.Error as exc:
         raise SyncSafetyError(f"Cannot read protected destinations from {db_path}: {exc}") from exc
@@ -277,17 +285,16 @@ def _run_sync_command(target: str, cmd: list[str], execute: bool) -> SyncResult:
 
 
 def sync_target(config: dict, target: str, execute: bool = False) -> SyncResult:
-    """Sync (or dry-run) the vault to one backup target.
+    """Sync (or dry-run) one target configured in `config.local.yaml`.
 
-    `gdrive` and `onedrive` are mirrored with `rclone sync`; `ext250` and
-    `nas` with `rsync -av`. Every branch defaults to a dry-run - a real
-    transfer only happens when `execute` is True. `ext250` and `nas` are
-    probed for availability first and skipped, without raising, when the
-    disk is unplugged or the host is unreachable.
+    The configured keys select an rclone, mounted-filesystem rsync, or SSH
+    rsync target. Rclone targets may override the source with `source_path`.
+    Every target defaults to a dry-run. Mounted disks and the NAS are probed
+    before rsync and skipped when unavailable.
 
     Args:
         config: Parsed `config.local.yaml` mapping.
-        target: One of `gdrive`, `onedrive`, `ext250`, `nas`.
+        target: A key under `sync_targets`.
         execute: If True, perform a real transfer; otherwise pass
             `--dry-run` to the underlying tool.
 
@@ -298,32 +305,52 @@ def sync_target(config: dict, target: str, execute: bool = False) -> SyncResult:
         treatment as an unmounted disk or an unreachable host.
 
     Raises:
-        ValueError: If `target` is not one of the four known targets.
+        ValueError: If `target` is not a safe configuration key.
     """
-    if target not in _SYNC_TARGETS:
-        raise ValueError(f"Unknown sync target {target!r}, expected one of {_SYNC_TARGETS}")
+    if not isinstance(target, str) or not _SYNC_TARGET_NAME_RE.fullmatch(target):
+        raise ValueError(f"Invalid sync target name {target!r}")
 
     vault_root = common.get_vault_root(config)
     sync_targets_cfg = config.get("sync_targets") or {}
-    if target not in sync_targets_cfg:
+    if not isinstance(sync_targets_cfg, dict):
+        return _skip(target, "sync_targets must be a mapping in config.local.yaml")
+    cfg = sync_targets_cfg.get(target)
+    if cfg is None:
         return _skip(target, f"sync_targets.{target} is not configured in config.local.yaml")
+    if not isinstance(cfg, dict):
+        return _skip(target, f"sync_targets.{target} must be a mapping")
 
-    required_keys = {
-        "gdrive": ("rclone_remote", "target_root"),
-        "onedrive": ("rclone_remote", "target_root"),
-        "ext250": ("mount_path",),
-        "nas": ("host", "port", "user", "remote_path"),
-    }
-    for key in required_keys[target]:
-        if key not in sync_targets_cfg[target]:
+    if "include_in_all" in cfg and not isinstance(cfg["include_in_all"], bool):
+        return _skip(target, f"sync_targets.{target}.include_in_all must be true or false")
+    if "source_path" in cfg and not isinstance(cfg["source_path"], str):
+        return _skip(target, f"sync_targets.{target}.source_path must be a string")
+    if "ignore_case" in cfg and not isinstance(cfg["ignore_case"], bool):
+        return _skip(target, f"sync_targets.{target}.ignore_case must be true or false")
+    exclude_rules = cfg.get("exclude_rules", [])
+    if not isinstance(exclude_rules, list) or not all(isinstance(rule, str) for rule in exclude_rules):
+        raise SyncSafetyError(f"sync_targets.{target}.exclude_rules must be a list of strings.")
+
+    if "rclone_remote" in cfg or "source_path" in cfg:
+        required_keys = ("rclone_remote", "target_root")
+    elif "mount_path" in cfg:
+        required_keys = ("mount_path", "target_root")
+    elif any(key in cfg for key in ("host", "port", "user", "remote_path")):
+        required_keys = ("host", "port", "user", "remote_path")
+    else:
+        return _skip(target, f"sync_targets.{target} has no supported target configuration")
+
+    for key in required_keys:
+        if key not in cfg:
             return _skip(target, f"sync_targets.{target} is missing required key {key!r}")
+        if key != "port" and (not isinstance(cfg[key], str) or not cfg[key].strip()):
+            return _skip(target, f"sync_targets.{target}.{key} must be a non-empty string")
     return _sync_target_unchecked(config, vault_root, sync_targets_cfg, target, execute)
 
 
 def _sync_target_unchecked(
     config: dict, vault_root: Path, sync_targets_cfg: dict, target: str, execute: bool
 ) -> SyncResult:
-    """Dispatch to the per-target sync logic, assuming config keys are present.
+    """Dispatch to the configured transfer backend, assuming keys are present.
 
     Required keys under `sync_targets_cfg[target]` have already been checked.
 
@@ -331,70 +358,87 @@ def _sync_target_unchecked(
         config: Parsed `config.local.yaml` mapping.
         vault_root: Resolved vault root directory.
         sync_targets_cfg: `config["sync_targets"]`, already known to exist.
-        target: One of `gdrive`, `onedrive`, `ext250`, `nas`.
+        target: A validated key under `sync_targets`.
         execute: If True, perform a real transfer; otherwise dry-run.
 
     Returns:
         The outcome of the sync attempt.
     """
-    if target == "gdrive":
-        cfg = sync_targets_cfg["gdrive"]
+    cfg = sync_targets_cfg[target]
+    if "rclone_remote" in cfg:
+        source = vault_root
+        if "source_path" in cfg:
+            source = Path(cfg["source_path"]).expanduser()
+            if not source.is_absolute():
+                return _skip(target, f"sync_targets.{target}.source_path must be an absolute path")
+            if not source.is_dir():
+                return _skip(target, f"sync target source directory is unavailable: {source}")
+            try:
+                if next(source.iterdir(), None) is None:
+                    return _skip(target, f"sync target source directory is empty: {source}")
+            except OSError as exc:
+                return _skip(target, f"cannot read sync target source directory {source}: {exc}")
+
         dest = f"{cfg['rclone_remote']}:{cfg['target_root']}"
-        cmd = ["rclone", "sync", str(vault_root), dest, *common.rclone_password_args(config)]
+        cmd = ["rclone", "sync", str(source), dest]
+        if cfg.get("ignore_case"):
+            cmd.append("--ignore-case")
+        cmd.extend(common.rclone_password_args(config))
         if not execute:
             cmd.append("--dry-run")
+        exclude_rules = cfg.get("exclude_rules", [])
+        if exclude_rules:
+            rules = common.load_rules()
+            rule_lists = []
+            for key in exclude_rules:
+                patterns = rules.get(key, [] if key == "never_send_to_llm" else None)
+                if not isinstance(patterns, list) or not all(isinstance(pattern, str) for pattern in patterns):
+                    raise SyncSafetyError(f"rules.yaml {key} must be a list of strings.")
+                rule_lists.extend(patterns)
+            filters = _protected_path_filters(config, exclude_rules)
+            seen = set(filters)
+            for pattern in rule_lists:
+                converted = _rclone_glob_from_regex(pattern)
+                if "\n" in converted or "\r" in converted:
+                    raise SyncSafetyError("A configured rclone exclusion contains a line break.")
+                if converted not in seen:
+                    filters.append(converted)
+                    seen.add(converted)
+            with tempfile.TemporaryDirectory(prefix="vault-sync-") as tmp_dir:
+                exclude_file = Path(tmp_dir) / "exclude.txt"
+                exclude_file.write_text("".join(f"{pattern}\n" for pattern in filters), encoding="utf-8")
+                cmd.extend(["--exclude-from", str(exclude_file)])
+                return _run_sync_command(target, cmd, execute)
         return _run_sync_command(target, cmd, execute)
 
-    if target == "onedrive":
-        cfg = sync_targets_cfg["onedrive"]
-        dest = f"{cfg['rclone_remote']}:{cfg['target_root']}"
-        cmd = ["rclone", "sync", str(vault_root), dest, "--ignore-case", *common.rclone_password_args(config)]
-        if not execute:
-            cmd.append("--dry-run")
-        rules = common.load_rules()
-        rule_lists = []
-        for key in ("never_sync_to_onedrive", "never_send_to_llm"):
-            patterns = rules.get(key, [] if key == "never_send_to_llm" else None)
-            if not isinstance(patterns, list) or not all(isinstance(pattern, str) for pattern in patterns):
-                raise SyncSafetyError(f"rules.yaml {key} must be a list of strings.")
-            rule_lists.extend(patterns)
-        filters = _protected_path_filters(config)
-        seen = set(filters)
-        for pattern in rule_lists:
-            converted = _rclone_glob_from_regex(pattern)
-            if "\n" in converted or "\r" in converted:
-                raise SyncSafetyError("A OneDrive exclusion contains a line break.")
-            if converted not in seen:
-                filters.append(converted)
-                seen.add(converted)
-        with tempfile.TemporaryDirectory(prefix="vault-sync-") as tmp_dir:
-            exclude_file = Path(tmp_dir) / "exclude.txt"
-            exclude_file.write_text("".join(f"{pattern}\n" for pattern in filters), encoding="utf-8")
-            cmd.extend(["--exclude-from", str(exclude_file)])
-            return _run_sync_command(target, cmd, execute)
-
-    if target == "ext250":
-        mount_path = Path(sync_targets_cfg["ext250"]["mount_path"]).expanduser()
-        if not mount_path.exists():
-            return _skip(target, "ext250 not mounted")
-        dest = mount_path / "PersonalVault_v1"
+    if "mount_path" in cfg:
+        mount_path = Path(cfg["mount_path"]).expanduser()
+        if not mount_path.is_dir():
+            return _skip(target, "configured sync disk is not mounted")
+        target_root = PurePosixPath(cfg["target_root"])
+        if target_root.is_absolute() or ".." in target_root.parts or not target_root.parts:
+            return _skip(target, f"sync_targets.{target}.target_root must be a relative path")
+        dest = mount_path.joinpath(*target_root.parts)
         cmd = ["rsync", "-av", "--checksum", "--no-perms"]
         if not execute:
             cmd.append("--dry-run")
         cmd.extend([f"{vault_root}/", f"{dest}/"])
         return _run_sync_command(target, cmd, execute)
 
-    if target == "nas":
-        cfg = sync_targets_cfg["nas"]
-        if not _tcp_reachable(cfg["host"], int(cfg["port"])):
-            return _skip(target, "nas unreachable")
+    if all(key in cfg for key in ("host", "port", "user", "remote_path")):
+        try:
+            port = int(cfg["port"])
+        except (TypeError, ValueError):
+            return _skip(target, f"sync_targets.{target}.port must be an integer")
+        if not _tcp_reachable(cfg["host"], port):
+            return _skip(target, "configured sync host is unreachable")
         cmd = ["rsync", "-av", "-e", "ssh"]
         if not execute:
             cmd.append("--dry-run")
         cmd.extend([f"{vault_root}/", f"{cfg['user']}@{cfg['host']}:{cfg['remote_path']}"])
         return _run_sync_command(target, cmd, execute)
 
-    raise AssertionError(f"unreachable: {target!r} already validated by sync_target")
+    raise AssertionError(f"unreachable: sync target {target!r} was not dispatched")
 
 
 def sync_all(config: dict, targets: list[str] | None = None, execute: bool = False) -> list[SyncResult]:
@@ -402,13 +446,24 @@ def sync_all(config: dict, targets: list[str] | None = None, execute: bool = Fal
 
     Args:
         config: Parsed `config.local.yaml` mapping.
-        targets: Targets to sync, in order. Defaults to all four
-            (`gdrive`, `onedrive`, `ext250`, `nas`).
+        targets: Configured targets to sync, in order. By default, targets with
+            `source_path` are excluded unless `include_in_all` is true.
         execute: If True, perform real transfers; otherwise dry-run every
             target.
 
     Returns:
         One `SyncResult` per requested target, in the same order.
     """
-    selected = targets if targets is not None else list(_SYNC_TARGETS)
+    sync_targets_cfg = config.get("sync_targets") or {}
+    if targets is None:
+        if not isinstance(sync_targets_cfg, dict):
+            return []
+        selected = [
+            name
+            for name, cfg in sync_targets_cfg.items()
+            if not isinstance(cfg, dict)
+            or cfg.get("include_in_all", "source_path" not in cfg) is not False
+        ]
+    else:
+        selected = targets
     return [sync_target(config, target, execute=execute) for target in selected]

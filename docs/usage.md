@@ -36,6 +36,21 @@ The `ext250` sync target checks file contents and does not preserve POSIX
 permission bits, which avoids false re-transfers on external filesystems such
 as ExFAT.
 
+Any rclone target under `sync_targets` can set `source_path` to mirror a
+standalone directory without scanning or copying it into `MyVault`. Its target
+name is the YAML key and can be passed to `vault sync --target NAME`; no
+per-target code change is needed. Rclone targets with `source_path` are omitted
+from an implicit `vault sync` unless `include_in_all: true` is set. Google
+Drive paths are relative to the rclone remote root, so `target_root: "LABS"`
+places the copy in `My Drive/LABS`. A configured source directory must exist
+and be non-empty before sync starts, preventing an unmounted disk from
+erasing the cloud copy.
+
+Rclone targets can also set `ignore_case: true` and `exclude_rules` to a list
+of rule keys from `rules.yaml`. An executed `rclone sync` mirrors the source
+and can delete remote files no longer present locally. Inspect the proposed
+transfers and deletions before executing.
+
 ## Adding new files
 
 Place incoming documents in `~/Downloads` or `<vault_root>/00_INBOX`, then:

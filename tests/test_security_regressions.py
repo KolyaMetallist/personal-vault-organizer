@@ -197,7 +197,14 @@ class SyncSecurityRegressionTests(unittest.TestCase):
         self.config = {
             "vault_root": str(self.root),
             "db_path": "vault.db",
-            "sync_targets": {"onedrive": {"rclone_remote": "remote", "target_root": "vault"}},
+            "sync_targets": {
+                "onedrive": {
+                    "rclone_remote": "remote",
+                    "target_root": "vault",
+                    "ignore_case": True,
+                    "exclude_rules": ["never_sync_to_onedrive", "never_send_to_llm"],
+                }
+            },
         }
         self.conn = db.connect(self.root / "vault.db")
         self.addCleanup(self.conn.close)
@@ -218,6 +225,69 @@ class SyncSecurityRegressionTests(unittest.TestCase):
                 target_file_name=name,
             ),
         )
+
+    def test_rclone_transfer_count_uses_final_progress_summary(self) -> None:
+        output = (
+            "Transferred: 76269 / 76269, 100%\n"
+            "Transferred: 332137 / 332137, 100%\n"
+        )
+        self.assertEqual(sync._parse_rclone_transferred(output), 332137)
+
+    def test_configured_rclone_target_uses_its_source_and_is_opt_in(self) -> None:
+        source = self.root / "LABS"
+        source.mkdir()
+        (source / "archive.zip").write_bytes(b"archive")
+        config = {
+            **self.config,
+            "sync_targets": {
+                "archive_copy": {
+                    "source_path": str(source),
+                    "rclone_remote": "remote",
+                    "target_root": "LABS",
+                }
+            },
+        }
+        result = sync.SyncResult("archive_copy", False, 0, None, self.root / "sync.log", 0)
+        with patch.object(sync, "_run_sync_command", return_value=result) as run:
+            sync.sync_target(config, "archive_copy")
+        with patch.object(sync, "_log_path_for", return_value=self.root / "sync.log"):
+            default_results = sync.sync_all(config)
+
+        run.assert_called_once()
+        cmd = run.call_args.args[1]
+        self.assertEqual(cmd[:4], ["rclone", "sync", str(source), "remote:LABS"])
+        self.assertIn("--dry-run", cmd)
+        self.assertEqual(default_results, [])
+        args = cli._build_parser().parse_args(["sync", "--target", "archive_copy"])
+        self.assertEqual(args.target, "archive_copy")
+        config["sync_targets"]["archive_copy"]["include_in_all"] = True
+        with patch.object(sync, "_run_sync_command", return_value=result) as included_run:
+            included_results = sync.sync_all(config)
+        included_run.assert_called_once()
+        self.assertEqual([item.target for item in included_results], ["archive_copy"])
+
+    def test_configured_rclone_target_skips_missing_or_empty_source(self) -> None:
+        empty_source = self.root / "empty-LABS"
+        empty_source.mkdir()
+        for source in (self.root / "missing-LABS", empty_source):
+            with self.subTest(source=source):
+                config = {
+                    **self.config,
+                    "sync_targets": {
+                        "archive_copy": {
+                            "source_path": str(source),
+                            "rclone_remote": "remote",
+                            "target_root": "LABS",
+                        }
+                    },
+                }
+                with (
+                    patch.object(sync, "_log_path_for", return_value=self.root / "sync.log"),
+                    patch.object(sync, "_run_sync_command") as run,
+                ):
+                    result = sync.sync_target(config, "archive_copy")
+                self.assertIsNotNone(result.skipped_reason)
+                run.assert_not_called()
 
     def test_onedrive_uses_actual_paths_and_runs_dry_by_default(self) -> None:
         self._record("renamed [key]*.pdf", "never_send_to_llm")
@@ -255,9 +325,14 @@ class SyncSecurityRegressionTests(unittest.TestCase):
     def test_missing_database_and_invalid_destination_fail_closed(self) -> None:
         self._record("bad\nname.pdf", "never_send_to_llm")
         with self.assertRaises(sync.SyncSafetyError):
-            sync._protected_path_filters(self.config)
+            sync._protected_path_filters(
+                self.config, self.config["sync_targets"]["onedrive"]["exclude_rules"]
+            )
         with self.assertRaises(sync.SyncSafetyError):
-            sync._protected_path_filters({**self.config, "db_path": "missing.db"})
+            sync._protected_path_filters(
+                {**self.config, "db_path": "missing.db"},
+                self.config["sync_targets"]["onedrive"]["exclude_rules"],
+            )
 
     @unittest.skipUnless(shutil.which("rclone"), "rclone is not installed")
     def test_actual_rclone_filters_paths_and_directory_in_dry_run(self) -> None:
@@ -333,7 +408,10 @@ class SyncSecurityRegressionTests(unittest.TestCase):
     def test_ext250_sync_checks_content_without_preserving_posix_permissions(self) -> None:
         mount_path = self.root / "external"
         mount_path.mkdir()
-        config = {**self.config, "sync_targets": {"ext250": {"mount_path": str(mount_path)}}}
+        config = {
+            **self.config,
+            "sync_targets": {"ext250": {"mount_path": str(mount_path), "target_root": "PersonalVault_v1"}},
+        }
         result = sync.SyncResult("ext250", False, 0, None, self.root / "sync.log", 0)
         with patch.object(sync, "_run_sync_command", return_value=result) as run:
             sync.sync_target(config, "ext250")

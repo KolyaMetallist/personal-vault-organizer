@@ -173,8 +173,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser("docs", help="Generate README.md files and 00_CATALOG_INDEX.html.")
 
-    sync_parser = subparsers.add_parser("sync", help="Sync the vault to a backup target.")
-    sync_parser.add_argument("--target", choices=["gdrive", "onedrive", "ext250", "nas"], default=None)
+    sync_parser = subparsers.add_parser("sync", help="Sync a configured backup target.")
+    sync_parser.add_argument(
+        "--target", metavar="NAME", help="Configured key under sync_targets; omit to run included targets."
+    )
     sync_parser.add_argument("--execute", action="store_true", help="Without this flag, sync is a dry-run.")
 
     intake_parser = subparsers.add_parser("intake", help="Incrementally scan and plan new inbox files.")
@@ -763,9 +765,12 @@ def cmd_sync(args: argparse.Namespace, config: dict) -> int:
     targets = [args.target] if args.target else None
     try:
         results = sync_mod.sync_all(config, targets=targets, execute=args.execute)
-    except (sync_mod.SyncSafetyError, common.VaultConfigError) as exc:
+    except (sync_mod.SyncSafetyError, common.VaultConfigError, ValueError) as exc:
         print(f"sync: {exc}", file=sys.stderr)
         return 1
+    if not results:
+        print("sync: no configured targets selected")
+        return 0
     failed = False
     for result in results:
         if result.skipped_reason:
