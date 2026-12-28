@@ -32,7 +32,9 @@ from scripts.core import cli
 from scripts.core import common
 from scripts.core import db
 from scripts.core import dedup
+from scripts.core import file_dates
 from scripts.core import gdrive_audit
+from scripts.core import gdrive_import
 from scripts.core import naming
 from scripts.core import plan
 from scripts.core import scan
@@ -165,6 +167,55 @@ class SelectedScanTests(unittest.TestCase):
     def test_cli_requires_source_for_selected_path(self) -> None:
         args = cli._build_parser().parse_args(["scan", "--path", str(self.source / "file.txt")])
         self.assertEqual(cli.cmd_scan(args, self.config, self.conn), 1)
+
+    def test_shallow_scan_indexes_only_direct_files_and_explicit_recursive_roots(self) -> None:
+        self.config["sources"][0]["recursive"] = False
+        allowed = self.source / "Allowed Folder"
+        nested = allowed / "subfolder"
+        nested.mkdir(parents=True)
+        excluded = self.source / "unlisted.asice"
+        excluded.mkdir()
+        self.config["sources"].append({"source_id": "work", "path": str(allowed), "enabled": True})
+        document = self.source / "contract.pdf"
+        signature = self.source / "contract.pdf.p7s"
+        nested_file = nested / "notes.txt"
+        for path in (document, signature, nested_file, excluded / "contents.txt"):
+            path.write_text("fixture")
+        (self.source / "link.txt").symlink_to(excluded / "contents.txt")
+
+        with patch.object(bundle, "detect_bundles", wraps=bundle.detect_bundles) as detect:
+            result = scan.scan_all(self.conn, self.config, only_source="work")
+
+        records = {row.source_path: row for row in db.iter_all(self.conn)}
+        self.assertEqual(result["work"].files_seen, 3)
+        self.assertEqual(result["work"].errors, [])
+        self.assertEqual(set(detect.call_args_list[0].args[0]), {document, signature})
+        self.assertEqual(set(records), {str(document), str(signature), str(nested_file)})
+        self.assertIsNotNone(records[str(document)].bundle_id)
+        self.assertEqual(records[str(document)].bundle_id, records[str(signature)].bundle_id)
+
+    def test_shallow_source_does_not_authorize_nested_selected_files(self) -> None:
+        self.config["sources"][0]["recursive"] = False
+        nested = self.source / "subfolder"
+        nested.mkdir()
+        document = nested / "notes.txt"
+        document.write_text("fixture")
+
+        with self.assertRaises(ValueError):
+            scan.scan_selected_files(self.conn, self.config, "work", [document])
+        self.assertEqual(list(db.iter_all(self.conn)), [])
+
+        self.config["sources"].append({"source_id": "work", "path": str(nested), "enabled": True})
+        result = scan.scan_selected_files(self.conn, self.config, "work", [document])
+        self.assertEqual(result["work"].files_seen, 1)
+
+    def test_mistyped_recursive_setting_fails_closed(self) -> None:
+        self.config["sources"][0]["recursive"] = "false"
+        (self.source / "notes.txt").write_text("fixture")
+
+        with self.assertRaisesRegex(ValueError, "boolean 'recursive'"):
+            scan.scan_all(self.conn, self.config, only_source="work")
+        self.assertEqual(list(db.iter_all(self.conn)), [])
 
 
 class FileBundlingTests(unittest.TestCase):
@@ -352,6 +403,139 @@ class GdriveAuditBucketsTests(unittest.TestCase):
                 self.assertIn(google_native_entry, classified.google_native_unique)
                 self.assertIn(name_collision_entry, classified.name_collision_diff_hash)
                 self.assertIn(binary_unique_entry, classified.binary_unique_in_drive)
+            finally:
+                conn.close()
+
+    def test_native_export_gets_drive_modification_date(self) -> None:
+        def fake_export(args: list[str]) -> None:
+            dest_dir = Path(args[4])
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            (dest_dir / "Plan.docx").write_bytes(b"exported")
+
+        entry = {
+            "Path": "Flat/Plan",
+            "Name": "Plan",
+            "ID": "doc-1",
+            "MimeType": "application/vnd.google-apps.document",
+            "ModTime": "2020-03-10T18:38:19.628Z",
+        }
+        expected = datetime.fromisoformat("2020-03-10T18:38:19.628+00:00")
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp)
+            with (
+                patch.object(gdrive_audit, "_run_rclone_copy", side_effect=fake_export),
+                patch.object(common, "set_birthtime", return_value=True) as set_birthtime,
+            ):
+                self.assertTrue(gdrive_audit._export_native_entry(entry, "remote", staging))
+
+            exported = staging / "Flat" / "Plan.docx"
+            self.assertAlmostEqual(exported.stat().st_mtime, expected.timestamp(), places=3)
+            set_birthtime.assert_called_once_with(exported, expected)
+
+
+class GdriveImportTests(unittest.TestCase):
+    """Tests for `scripts.core.gdrive_import`."""
+
+    _BINARY = b"scan bytes"
+
+    def _fake_rclone(self, calls: list[list[str]], existing: dict[str, bytes] | None = None):
+        binary_md5 = hashlib.md5(self._BINARY).hexdigest()
+        listing = [
+            {"Path": "a/scan.pdf", "Name": "scan.pdf", "Size": len(self._BINARY), "ModTime": "2020-01-02T03:04:05Z",
+             "Hashes": {"md5": binary_md5}},
+            {"Path": "Plan.docx", "Name": "Plan.docx", "Size": -1, "ModTime": "2020-03-10T18:38:19.628Z", "Hashes": {}},
+        ]
+
+        def run(args: list[str]) -> str:
+            calls.append(args)
+            if args[1] == "lsjson" and "--stat" in args:
+                if args[4].endswith("Doc"):
+                    return json.dumps({"Path": "Doc.xlsx", "Name": "Doc.xlsx", "Size": -1, "ModTime": "2022-09-29T06:36:50Z"})
+                return json.dumps({"Path": "", "Name": "", "IsDir": True})
+            if args[1] == "lsjson":
+                return json.dumps(listing)
+            dest = Path(args[3])
+            if "--files-from-raw" not in args:
+                (dest / "a").mkdir(parents=True, exist_ok=True)
+                for rel, data in {"a/scan.pdf": self._BINARY, "Plan.docx": b"docx", **(existing or {})}.items():
+                    if not (dest / rel).exists():
+                        (dest / rel).write_bytes(data)
+            else:
+                (dest / "Doc.xlsx").write_bytes(b"xlsx")
+            return ""
+
+        return run
+
+    def test_import_verifies_binaries_and_dates_google_exports(self) -> None:
+        calls: list[list[str]] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            dest_root = Path(tmp) / "inbox"
+            with (
+                patch.object(gdrive_import, "_run_rclone", side_effect=self._fake_rclone(calls)),
+                patch.object(common, "set_birthtime", return_value=True),
+            ):
+                import_plan = gdrive_import.build_import_plan("remote", ["Flat", "Journeys/Doc"], dest_root)
+                ledger = gdrive_import.execute_import(import_plan, "remote", Path(tmp) / "ledger.json")
+
+            self.assertEqual([entry["verified"] for entry in ledger], [True, True, True])
+            self.assertEqual(
+                [entry["kind"] for entry in ledger], ["binary", "google_native", "google_native"]
+            )
+            doc = dest_root / "Journeys" / "Doc.xlsx"
+            self.assertEqual(doc.stat().st_mtime, datetime.fromisoformat("2022-09-29T06:36:50+00:00").timestamp())
+            self.assertEqual((Path(tmp) / "ledger.json").stat().st_mode & 0o777, 0o600)
+            copies = [args for args in calls if args[1] == "copy"]
+            self.assertTrue(all("--ignore-existing" in args for args in copies))
+            self.assertIn("--files-from-raw", copies[1])
+
+    def test_import_flags_existing_different_file_and_duplicate_drive_names(self) -> None:
+        calls: list[list[str]] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            dest_root = Path(tmp) / "inbox"
+            (dest_root / "Flat" / "a").mkdir(parents=True)
+            (dest_root / "Flat" / "a" / "scan.pdf").write_bytes(b"older local edit")
+            with patch.object(gdrive_import, "_run_rclone", side_effect=self._fake_rclone(calls)):
+                import_plan = gdrive_import.build_import_plan("remote", ["Flat"], dest_root)
+                import_plan.items[1].duplicate_name = True
+                with patch.object(common, "set_birthtime", return_value=True):
+                    ledger = gdrive_import.execute_import(import_plan, "remote", Path(tmp) / "ledger.json")
+
+            self.assertEqual([entry["verified"] for entry in ledger], [False, False])
+            self.assertEqual((dest_root / "Flat" / "a" / "scan.pdf").read_bytes(), b"older local edit")
+
+    def test_rejects_parent_segments(self) -> None:
+        with self.assertRaises(gdrive_import.GdriveImportError):
+            gdrive_import.build_import_plan("remote", ["../x"], Path("/unused"))
+
+
+class SetDateTests(unittest.TestCase):
+    """Tests for `scripts.core.file_dates.set_indexed_file_date`."""
+
+    def test_sets_file_and_index_dates_only_on_execute(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault_root = Path(tmp) / "vault"
+            (vault_root / "04_MEDICAL").mkdir(parents=True)
+            target = vault_root / "04_MEDICAL" / "result.pdf"
+            target.write_bytes(b"pdf")
+            config = {"vault_root": str(vault_root)}
+            conn = db.connect(Path(tmp) / "vault.db")
+            try:
+                record_id = db.upsert_file_record(conn, db.FileRecord(
+                    source_id="inbox", source_path="/src/result.pdf", file_name="result.pdf", ext="pdf",
+                    size_bytes=3, sha256="b" * 64, md5="c" * 32, created_at_orig="2026-12-27T21:43:00",
+                    modified_at_orig="2026-12-27T21:43:00", target_rel_path="04_MEDICAL",
+                    target_file_name="result.pdf", status="applied",
+                ))
+                when = datetime(2021, 1, 25, 18, 49, 21)
+                with patch.object(common, "set_birthtime", return_value=True):
+                    file_dates.set_indexed_file_date(conn, config, "04_MEDICAL/result.pdf", when, execute=False)
+                    self.assertEqual(db.get_by_id(conn, record_id).modified_at_orig, "2026-12-27T21:43:00")
+                    file_dates.set_indexed_file_date(conn, config, "04_MEDICAL/result.pdf", when, execute=True)
+
+                self.assertEqual(target.stat().st_mtime, when.timestamp())
+                self.assertEqual(db.get_by_id(conn, record_id).modified_at_orig, when.isoformat())
+                with self.assertRaises(file_dates.SetDateError):
+                    file_dates.set_indexed_file_date(conn, config, "../vault.db", when, execute=False)
             finally:
                 conn.close()
 
@@ -1275,6 +1459,32 @@ class SystemJunkFilterTests(unittest.TestCase):
                 outcome = plan.classify_file(f"/Users/example/docs/{file_name}", file_name, rules, media_filter)
                 self.assertEqual(outcome.media_class, "system_junk")
                 self.assertIsNone(outcome.target_rel_path)
+
+    def test_configured_appledouble_filter_excludes_only_the_sidecar(self) -> None:
+        rules = common.load_rules()
+        media_filter = common.load_media_filter()
+        directory = "/Volumes/Example Disk/Users/example/Documents/bank/"
+
+        sidecar = plan.classify_file(directory + "._statement.pdf", "._statement.pdf", rules, media_filter)
+        document = plan.classify_file(directory + "statement.pdf", "statement.pdf", rules, media_filter)
+
+        self.assertEqual(sidecar.media_class, "system_junk")
+        self.assertEqual(sidecar.classification_source, "excluded_media")
+        self.assertIsNone(sidecar.target_rel_path)
+        self.assertEqual(document.classification_source, "rule")
+
+    def test_local_keep_path_patterns_keep_only_matching_media(self) -> None:
+        rules = {"categories": [], "never_send_to_llm": [], "never_sync_to_onedrive": []}
+        config = {"media_filter_local": {"keep_path_patterns": [r"^/Volumes/Example Disk/Documents/trade/"]}}
+        media_filter = common.load_media_filter(config=config)
+
+        kept = plan.classify_file("/Volumes/Example Disk/Documents/trade/IMG_1.jpg", "IMG_1.jpg", rules, media_filter)
+        other = plan.classify_file("/Volumes/Example Disk/Documents/misc/IMG_2.jpg", "IMG_2.jpg", rules, media_filter)
+
+        self.assertEqual(kept.classification_source, "needs_llm")
+        self.assertEqual(other.classification_source, "excluded_media")
+        with self.assertRaises(common.VaultConfigError):
+            common.load_media_filter(config={"media_filter_local": {"keep_path_patterns": "trade"}})
 
     def test_unpacked_software_tree_is_excluded_by_path(self) -> None:
         rules = {"categories": [], "never_send_to_llm": [], "never_sync_to_onedrive": []}

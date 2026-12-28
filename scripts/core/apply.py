@@ -19,8 +19,6 @@ from pathlib import Path
 from scripts.core import common
 from scripts.core import db
 
-_SETFILE_DATE_FORMAT = "%m/%d/%Y %H:%M:%S"
-
 
 @dataclass
 class ApplyStats:
@@ -302,10 +300,6 @@ def _copy_ordinary_file(row: db.FileRecord, dest: Path, mode: str, notes: list[s
 def _preserve_birthtime(dest: Path, created_at_orig: str | None) -> bool:
     """Best-effort: restore the original creation date on `dest` via `SetFile -d`.
 
-    There is no standard-library way to set `st_birthtime` on macOS, so this
-    shells out to the Xcode command line tools' `SetFile`, which may not be
-    installed.
-
     Args:
         dest: Destination file or directory just written by `apply`.
         created_at_orig: ISO 8601 creation timestamp recorded at scan time.
@@ -320,14 +314,4 @@ def _preserve_birthtime(dest: Path, created_at_orig: str | None) -> bool:
         parsed = datetime.fromisoformat(created_at_orig)
     except ValueError:
         return False
-    try:
-        result = subprocess.run(
-            ["SetFile", "-d", parsed.strftime(_SETFILE_DATE_FORMAT), str(dest)],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return result.returncode == 0
+    return common.set_birthtime(dest, parsed)

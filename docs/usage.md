@@ -93,13 +93,27 @@ configured provider; recognition can also send images. Rules marked
 
 ## Selected Google Drive folders
 
-`gdrive-audit` walks the whole configured remote. For selected folders, copy
-only the chosen paths into a subfolder of `<vault_root>/00_INBOX` and use the
-intake workflow above. Preserve the originals until every item is accounted for;
-Google-native documents, shortcuts, versions and sharing need separate review.
+`gdrive-audit` walks the whole configured remote. For selected folders or files,
+use `gdrive-import`, then run intake only on the imported folder:
+
+```bash
+./bin/vault gdrive-import --path "Folder/Sub" --path "Folder/file.pdf"
+./bin/vault gdrive-import --path "Folder/Sub" --path "Folder/file.pdf" --execute
+./bin/vault intake --path "<vault_root>/00_INBOX/gdrive_import_<date>"
+```
+
+The import never overwrites existing files, checks size and MD5 of regular
+files, and writes a private ledger to `reports/gdrive_import/`. Preserve the
+originals until every item is accounted for; shortcuts, versions and sharing
+need separate review. If a vault file still has a wrong date, fix it with
+`./bin/vault set-date --path RELATIVE_PATH --date ISO` (dry-run, then
+`--execute`), which also updates the index.
 The older `<vault_root>/00_Inbox_Staging/from_gdrive_legacy` path is a separate,
 optional staging location used by `gdrive-audit --download-unique`; it is not
-created until needed.
+created until needed. Exported Google Docs, Sheets and Slides get the
+document's Drive modification date as their modification and creation date, so
+`scan` records the real document date rather than the export time; `gdrive-import`
+does the same. A raw Drive API export does not keep the date.
 
 Google Drive sync uses `rclone sync` and can remove destination items that are
 absent locally. Inspect the dry-run and target path before executing it.
@@ -120,6 +134,12 @@ to `RCLONE_PASSWORD_COMMAND` or an interactive prompt.
 
 ## Scan selected files
 
+Source entries in `config/config.local.yaml` are recursive by default. To scan
+only regular files directly inside one source directory, set `recursive: false`
+on that entry. The scan does not follow symlinks or inspect subdirectories of
+that entry, including opaque directory bundles. Add separate entries with the
+same `source_id` for any subdirectories that should be scanned recursively.
+
 To scan particular files without scanning all paths that share a source ID,
 pass their paths individually:
 
@@ -129,7 +149,8 @@ pass their paths individually:
 ./bin/vault apply  # dry-run: includes every planned file, not just selected files
 ```
 
-- Files must be inside an enabled source; bundle partners are included automatically.
+- Files must be inside an enabled source and directly under its root if it is
+  non-recursive. Bundle partners are included automatically.
 - Symlinks and files inside opaque folder bundles cannot be selected individually.
 - If a partner was already applied with different bundle membership, the scan
   stops for review.

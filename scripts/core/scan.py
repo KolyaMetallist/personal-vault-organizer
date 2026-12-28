@@ -197,6 +197,25 @@ def _record_folder_bundle(
     _upsert_and_count(conn, record, stats)
 
 
+def _list_scan_children(dir_path: Path, *, recursive: bool) -> list[Path]:
+    """List candidates for bundle detection in this directory.
+
+    Args:
+        dir_path: Directory to list.
+        recursive: If false, only admit regular files without following links.
+
+    Returns:
+        Direct children in name order.
+    """
+    if recursive:
+        return sorted(dir_path.iterdir(), key=lambda path: path.name)
+    with os.scandir(dir_path) as entries:
+        return sorted(
+            (Path(entry.path) for entry in entries if entry.is_file(follow_symlinks=False)),
+            key=lambda path: path.name,
+        )
+
+
 def _scan_dir(
     conn: sqlite3.Connection,
     source_id: str,
@@ -204,8 +223,10 @@ def _scan_dir(
     root: Path,
     visited_symlinks: set[Path],
     stats: ScanStats,
+    *,
+    recursive: bool,
 ) -> None:
-    """Scan one directory's direct children, then recurse into subdirectories.
+    """Scan one directory's direct children and optionally its subdirectories.
 
     Args:
         conn: Open database connection.
@@ -215,9 +236,10 @@ def _scan_dir(
         visited_symlinks: Resolved targets of symlinks already followed in
             this scan, so a symlink cycle cannot recurse forever.
         stats: Stats object to update in place; errors are appended, never raised.
+        recursive: Whether to traverse directories and follow in-scope links.
     """
     try:
-        children = sorted(dir_path.iterdir(), key=lambda p: p.name)
+        children = _list_scan_children(dir_path, recursive=recursive)
     except OSError as exc:
         stats.errors.append(f"{dir_path}: {exc}")
         return
@@ -226,32 +248,34 @@ def _scan_dir(
     stats.bundles_detected += len({info.bundle_id for info in bundles.values()})
 
     for child in children:
-        if child.is_symlink():
-            target = _resolve_symlink(child)
-            if target is None:
-                stats.errors.append(f"{child}: broken symlink")
-                continue
-            if not _is_within(target, root) or target in visited_symlinks:
-                continue
-            visited_symlinks.add(target)
-
         info = bundles.get(child)
+        if recursive:
+            if child.is_symlink():
+                target = _resolve_symlink(child)
+                if target is None:
+                    stats.errors.append(f"{child}: broken symlink")
+                    continue
+                if not _is_within(target, root) or target in visited_symlinks:
+                    continue
+                visited_symlinks.add(target)
 
-        if info is not None and info.bundle_type in _OPAQUE_FOLDER_BUNDLE_TYPES:
-            stats.files_seen += 1
-            _record_folder_bundle(conn, source_id, child, info, stats)
-            continue
+            if info is not None and info.bundle_type in _OPAQUE_FOLDER_BUNDLE_TYPES:
+                stats.files_seen += 1
+                _record_folder_bundle(conn, source_id, child, info, stats)
+                continue
 
-        if child.is_dir():
-            _scan_dir(conn, source_id, child, root, visited_symlinks, stats)
-            continue
+            if child.is_dir():
+                _scan_dir(conn, source_id, child, root, visited_symlinks, stats, recursive=True)
+                continue
 
         stats.files_seen += 1
         _record_file(conn, source_id, child, info, stats)
 
 
-def scan_source(conn: sqlite3.Connection, source_id: str, source_path: Path, config: dict) -> ScanStats:
-    """Recursively, read-only scan one source directory into the vault index.
+def scan_source(
+    conn: sqlite3.Connection, source_id: str, source_path: Path, config: dict, *, recursive: bool = True
+) -> ScanStats:
+    """Read-only scan of one source directory into the vault index.
 
     Args:
         conn: Open database connection.
@@ -259,13 +283,42 @@ def scan_source(conn: sqlite3.Connection, source_id: str, source_path: Path, con
         source_path: Directory to walk.
         config: Loaded configuration; unused here but accepted for signature
             symmetry with `scan_all`/`scan_inbox`, which do need it.
+        recursive: Whether to scan below the source directory. If false, only
+            regular files directly in that directory are scanned.
 
     Returns:
         Aggregate stats for this source.
     """
     stats = ScanStats(source_id=source_id)
-    _scan_dir(conn, source_id, source_path, source_path.resolve(), set(), stats)
+    _scan_dir(conn, source_id, source_path, source_path.resolve(), set(), stats, recursive=recursive)
     return stats
+
+
+def _configured_sources(config: dict, only_source: str | None) -> list[tuple[str, Path, bool]]:
+    """Read the scan bounds for enabled sources before scanning any files.
+
+    Args:
+        config: Loaded configuration with source entries.
+        only_source: If set, only consider entries for this source ID.
+
+    Returns:
+        Tuples of source ID, root path, and whether to scan recursively.
+
+    Raises:
+        ValueError: If an enabled, selected entry has a non-boolean scan bound.
+    """
+    sources: list[tuple[str, Path, bool]] = []
+    for entry in config.get("sources", []):
+        if not entry.get("enabled"):
+            continue
+        source_id = entry["source_id"]
+        if only_source is not None and source_id != only_source:
+            continue
+        recursive = entry.get("recursive", True)
+        if not isinstance(recursive, bool):
+            raise ValueError(f"Source {source_id!r} requires a boolean 'recursive' setting")
+        sources.append((source_id, Path(entry["path"]).expanduser(), recursive))
+    return sources
 
 
 def scan_selected_files(
@@ -273,8 +326,9 @@ def scan_selected_files(
 ) -> dict[str, ScanStats]:
     """Scan selected files and their bundle partners within enabled sources.
 
-    All selections are checked before the index is updated. Files inside opaque
-    directory bundles and symlinked paths cannot be selected individually.
+    All selections are checked before the index is updated. Non-recursive
+    sources authorize only direct children. Files inside opaque directory
+    bundles and symlinked paths cannot be selected individually.
 
     Args:
         conn: Open database connection.
@@ -289,9 +343,8 @@ def scan_selected_files(
         ValueError: If a selection or bundle cannot be safely scanned.
     """
     roots = [
-        Path(os.path.abspath(Path(entry["path"]).expanduser()))
-        for entry in config.get("sources", [])
-        if entry.get("enabled") and entry["source_id"] == source_id
+        (Path(os.path.abspath(root)), recursive)
+        for _, root, recursive in _configured_sources(config, source_id)
     ]
     if not roots:
         raise ValueError(f"No enabled source found for {source_id!r}")
@@ -300,10 +353,13 @@ def scan_selected_files(
     bundles_by_parent: dict[Path, dict[Path, bundle.BundleInfo]] = {}
     for raw_path in paths:
         path = Path(os.path.abspath(raw_path.expanduser()))
-        matching_roots = [root for root in roots if _is_within(path, root)]
+        matching_roots = [
+            (root, recursive) for root, recursive in roots
+            if (_is_within(path, root) if recursive else path.parent == root)
+        ]
         if not matching_roots:
             raise ValueError(f"Path is outside enabled sources for {source_id!r}: {path}")
-        root = max(matching_roots, key=lambda item: len(item.parts))
+        root, recursive = max(matching_roots, key=lambda entry: len(entry[0].parts))
         current = root
         for part in path.relative_to(root).parts:
             current = current / part
@@ -318,7 +374,7 @@ def scan_selected_files(
 
         if path.parent not in bundles_by_parent:
             try:
-                children = sorted(path.parent.iterdir(), key=lambda item: item.name)
+                children = _list_scan_children(path.parent, recursive=recursive)
                 bundles_by_parent[path.parent] = bundle.detect_bundles(children)
             except OSError as exc:
                 raise ValueError(f"Cannot inspect bundle partners in {path.parent}: {exc}") from exc
@@ -385,23 +441,19 @@ def scan_all(conn: sqlite3.Connection, config: dict, only_source: str | None = N
     Returns:
         Mapping of `source_id` to merged `ScanStats`. A configured path that
         does not exist contributes one error entry instead of raising.
+
+    Raises:
+        ValueError: If a selected source has an invalid recursion setting.
     """
     results: dict[str, ScanStats] = {}
-    for entry in config.get("sources", []):
-        if not entry.get("enabled"):
-            continue
-        source_id = entry["source_id"]
-        if only_source is not None and source_id != only_source:
-            continue
-
-        source_path = Path(entry["path"]).expanduser()
+    for source_id, source_path, recursive in _configured_sources(config, only_source):
         if not source_path.exists():
             missing = _empty_stats(source_id)
             missing.errors.append(f"{source_path}: configured source path does not exist")
             _merge_stats(results, source_id, missing)
             continue
 
-        stat = scan_source(conn, source_id, source_path, config)
+        stat = scan_source(conn, source_id, source_path, config, recursive=recursive)
         _merge_stats(results, source_id, stat)
 
     return results

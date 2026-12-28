@@ -66,6 +66,7 @@ class _Plan:
     folder: str | None
     name: str | None
     document_date: str | None
+    date: str | None = None
 
 
 def _valid_date(value: object) -> str | None:
@@ -150,20 +151,21 @@ def plan_review(
     """
     recognized = _recognized_dates(recognition_path)
     plans: dict[str, _Plan] = {}
+    prefixes = {entry["current_path"]: entry.get("date_prefix") for entry in review["entries"]}
     for entry in review["entries"]:
         rel = entry["current_path"]
         current = PurePosixPath(rel)
         folder = routes.folder_for(rel)
         if folder == str(current.parent):
             folder = None
-        name = document_date = None
+        name = document_date = chosen = None
         description = routes.renames.get(_nfc(current.name))
         if description:
             prefix = entry.get("date_prefix")
             chosen = routes.dates.get(_nfc(current.name)) or recognized.get(rel) or prefix
             document_date = chosen if chosen and chosen != prefix else None
             name = f"{chosen}_{description}{current.suffix}" if chosen else f"{description}{current.suffix}"
-        plans[rel] = _Plan(folder, name, document_date)
+        plans[rel] = _Plan(folder, name, document_date, chosen)
 
     pairs: dict[tuple[str, str], list[str]] = {}
     for rel in plans:
@@ -179,7 +181,9 @@ def plan_review(
             continue
         for rel in group:
             plans[rel].name = PurePosixPath(named.name).stem + PurePosixPath(rel).suffix
-            plans[rel].document_date = named.document_date
+            plans[rel].date = named.date
+            # Each member's own date prefix decides whether the shared date is an override.
+            plans[rel].document_date = named.date if named.date and named.date != prefixes[rel] else None
 
     taken: set[str] = set()
     for rel, plan in plans.items():

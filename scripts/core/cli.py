@@ -23,7 +23,9 @@ from scripts.core import content_plan
 from scripts.core import db
 from scripts.core import dial_api
 from scripts.core import dial_usage
+from scripts.core import file_dates
 from scripts.core import gdrive_audit
+from scripts.core import gdrive_import
 from scripts.core import index_recovery
 from scripts.core import passport_review
 from scripts.core import plan as plan_mod
@@ -55,6 +57,19 @@ def _build_parser() -> argparse.ArgumentParser:
     audit_parser = subparsers.add_parser("gdrive-audit", help="Read-only audit of legacy Google Drive.")
     audit_parser.add_argument("--include-shared", action="store_true", help="Include sharedWithMe items.")
     audit_parser.add_argument("--download-unique", action="store_true", help="Download BINARY_UNIQUE_IN_DRIVE files.")
+
+    import_parser = subparsers.add_parser(
+        "gdrive-import", help="Copy selected Google Drive folders/files into 00_INBOX, keeping dates."
+    )
+    import_parser.add_argument(
+        "--path", action="append", required=True, help="Drive folder or file relative to the remote root; repeatable."
+    )
+    import_parser.add_argument("--execute", action="store_true", help="Without this flag, only list what would be copied.")
+
+    set_date_parser = subparsers.add_parser("set-date", help="Set the date of one indexed vault file.")
+    set_date_parser.add_argument("--path", required=True, help="File path relative to the vault root.")
+    set_date_parser.add_argument("--date", required=True, help="ISO date or date-time, e.g. 2021-01-25T18:49.")
+    set_date_parser.add_argument("--execute", action="store_true", help="Without this flag, validate only.")
 
     plan_parser = subparsers.add_parser("plan", help="Build the migration plan and reports.")
     plan_parser.add_argument(
@@ -187,6 +202,9 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Enable or disable the configured AI classifier for this run; --dial is a legacy alias.",
     )
+    intake_parser.add_argument(
+        "--path", action="append", type=Path, help="Scan only this inbox folder instead of inbox_paths; repeatable."
+    )
     subparsers.add_parser("status", help="Print a summary of the vault database.")
     usage_parser = subparsers.add_parser("dial-usage", help="Save a private DIAL limits and usage snapshot.")
     usage_parser.add_argument("--report", type=Path, help="Path for a new private JSON report.")
@@ -239,17 +257,17 @@ def cmd_scan(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -
     Returns:
         Process exit code.
     """
-    if args.path:
-        if not args.source:
-            print("scan: --path requires --source", file=sys.stderr)
-            return 1
-        try:
+    if args.path and not args.source:
+        print("scan: --path requires --source", file=sys.stderr)
+        return 1
+    try:
+        if args.path:
             stats = scan_mod.scan_selected_files(conn, config, args.source, args.path)
-        except ValueError as exc:
-            print(f"scan: {exc}", file=sys.stderr)
-            return 1
-    else:
-        stats = scan_mod.scan_all(conn, config, only_source=args.source)
+        else:
+            stats = scan_mod.scan_all(conn, config, only_source=args.source)
+    except ValueError as exc:
+        print(f"scan: {exc}", file=sys.stderr)
+        return 1
     for source_id, stat in stats.items():
         print(
             f"[{source_id}] seen={stat.files_seen} new={stat.files_new} "
@@ -289,6 +307,75 @@ def cmd_gdrive_audit(args: argparse.Namespace, config: dict, conn: sqlite3.Conne
     return 0
 
 
+def cmd_gdrive_import(args: argparse.Namespace, config: dict, _conn: sqlite3.Connection) -> int:
+    """Handle `vault gdrive-import`: copy selected Drive paths into a dated inbox folder.
+
+    Args:
+        args: Parsed CLI arguments.
+        config: Loaded configuration; reads `gdrive_legacy.rclone_remote`.
+        _conn: Open database connection (unused; `intake` indexes the copies).
+
+    Returns:
+        Process exit code.
+    """
+    remote = (config.get("gdrive_legacy") or {}).get("rclone_remote")
+    if not remote:
+        print("gdrive-import: config.local.yaml is missing 'gdrive_legacy.rclone_remote'", file=sys.stderr)
+        return 1
+    dest_root = common.get_vault_root(config) / "00_INBOX" / f"gdrive_import_{datetime.now():%Y-%m-%d}"
+    rclone_args = common.rclone_password_args(config)
+    try:
+        import_plan = gdrive_import.build_import_plan(remote, args.path, dest_root, rclone_args)
+        kinds = {kind: sum(item.kind == kind for item in import_plan.items) for kind in ("binary", "google_native")}
+        duplicates = sum(item.duplicate_name for item in import_plan.items)
+        print(
+            f"files={kinds['binary']} google_docs={kinds['google_native']} "
+            f"known_size={import_plan.known_bytes / 1e6:.1f} MB duplicate_drive_names={duplicates}"
+        )
+        print(f"Destination: {dest_root}")
+        if not args.execute:
+            print("Dry-run: nothing copied. Re-run with --execute.")
+            return 0
+        ledger_path = common.report_path("gdrive_import", f"gdrive_import_{datetime.now():%Y%m%d_%H%M%S}.json")
+        ledger = gdrive_import.execute_import(import_plan, remote, ledger_path, rclone_args)
+    except gdrive_import.GdriveImportError as exc:
+        print(f"gdrive-import: {exc}", file=sys.stderr)
+        return 1
+    failed = [entry for entry in ledger if not entry["verified"]]
+    print(f"Copied and verified {len(ledger) - len(failed)} of {len(ledger)} file(s). Private ledger: {ledger_path}")
+    for entry in failed:
+        print(f"  ! {entry['drive_path']}: {entry['note']}", file=sys.stderr)
+    print(f'Next: ./bin/vault intake --path "{dest_root}"')
+    return 1 if failed else 0
+
+
+def cmd_set_date(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
+    """Handle `vault set-date`: set one indexed vault file's creation and modification date.
+
+    Args:
+        args: Parsed CLI arguments.
+        config: Loaded configuration.
+        conn: Open database connection.
+
+    Returns:
+        Process exit code.
+    """
+    try:
+        when = datetime.fromisoformat(args.date)
+        result = file_dates.set_indexed_file_date(conn, config, args.path, when, execute=args.execute)
+    except (ValueError, file_dates.SetDateError) as exc:
+        print(f"set-date: {exc}", file=sys.stderr)
+        return 1
+    print(f"[{result.record_id}] {args.path}")
+    print(f"  index before: created={result.old_dates[0]} modified={result.old_dates[1]}")
+    print(f"  {'now' if args.execute else 'would be'}: created={result.new_dates[0]} modified={result.new_dates[1]}")
+    if not args.execute:
+        print("Dry-run: nothing changed. Re-run with --execute.")
+    elif not result.birthtime_set:
+        print("NOTE: SetFile is unavailable; only the modification time was set.", file=sys.stderr)
+    return 0
+
+
 def _config_with_dial_override(config: dict, override: bool | None) -> dict:
     """Override the active AI configuration for one CLI invocation.
 
@@ -322,7 +409,7 @@ def cmd_plan(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -
         Process exit code.
     """
     rules = common.load_rules()
-    media_filter = common.load_media_filter()
+    media_filter = common.load_media_filter(config=config)
     result = plan_mod.build_plan(conn, _config_with_dial_override(config, args.dial), rules, media_filter)
     print(
         f"total={result.total_files} duplicates={result.duplicates} bundles={result.bundles} "
@@ -801,10 +888,16 @@ def cmd_intake(args: argparse.Namespace, config: dict, conn: sqlite3.Connection)
     Returns:
         Process exit code.
     """
+    if args.path:
+        missing = [str(p) for p in args.path if not p.expanduser().is_dir()]
+        if missing:
+            print(f"intake: not a folder: {', '.join(missing)}", file=sys.stderr)
+            return 1
+        config = {**config, "inbox_paths": [str(p.expanduser()) for p in args.path]}
     stat = scan_mod.scan_inbox(conn, config)
     print(f"[inbox] seen={stat.files_seen} new={stat.files_new} updated={stat.files_updated}")
     rules = common.load_rules()
-    media_filter = common.load_media_filter()
+    media_filter = common.load_media_filter(config=config)
     result = plan_mod.build_plan(conn, _config_with_dial_override(config, args.dial), rules, media_filter)
     print(
         f"Re-planned: total={result.total_files} needs_llm={result.needs_llm} "
@@ -883,6 +976,8 @@ def main(argv: list[str]) -> int:
         handlers = {
             "scan": cmd_scan,
             "gdrive-audit": cmd_gdrive_audit,
+            "gdrive-import": cmd_gdrive_import,
+            "set-date": cmd_set_date,
             "plan": cmd_plan,
             "apply": cmd_apply,
             "passport-review": cmd_passport_review,

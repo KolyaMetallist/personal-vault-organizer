@@ -14,7 +14,8 @@ db_path: "_META/vault.db"
 # Sources that `vault scan` walks read-only. source_id should be one of:
 # work_mac, personal_mac, family_member_laptop, ext_250gb, gdrive_legacy, inbox.
 # Add one entry per folder you want scanned; set enabled: false to skip it
-# without deleting the entry.
+# without deleting the entry. With recursive: false, only regular files
+# directly inside that root are scanned; subdirectories and symlinks are skipped.
 sources:
   - source_id: work_mac
     path: "~/Documents"
@@ -25,6 +26,7 @@ sources:
   - source_id: personal_mac
     path: "/Volumes/PersonalMac/Documents"
     enabled: false
+    recursive: false
   - source_id: family_member_laptop
     path: "/Volumes/FamilyMemberLaptop"
     enabled: false
@@ -37,6 +39,13 @@ sources:
 # and <vault_root>/00_Inbox_Staging/from_gdrive_legacy.
 # inbox_paths:
 #   - "~/Downloads"
+
+# Optional private media-filter keep exceptions: regexes (case-insensitive,
+# matched against the source path) appended to keep_exceptions.path_patterns
+# in config/media_filter.yaml, for real personal paths kept out of git.
+# media_filter_local:
+#   keep_path_patterns:
+#     - '^/Volumes/PersonalMac/Users/me/Documents/receipts_photos/'
 
 # Legacy Google Drive, audited read-only via `rclone lsjson --hash -R`.
 # Configure the remote first with `rclone config` (type: drive).

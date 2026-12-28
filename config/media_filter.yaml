@@ -23,9 +23,10 @@ system_junk_filenames:
 # Same intent as the exact list above, for junk whose name varies per
 # document: an Office lock file is named after whatever was open at the time
 # ('~$Шаблон.docx'), so it can only be matched as a pattern. These are
-# editor/viewer bookkeeping, never the document itself - the real file sits
-# next to them and is planned on its own.
+# editor/viewer bookkeeping or AppleDouble sidecars, never the document
+# itself - the real file sits next to them and is planned on its own.
 system_junk_filename_patterns:
+  - '^\._'
   - '^~\$'
   - '^Backup of '
   - '^\.picasa'

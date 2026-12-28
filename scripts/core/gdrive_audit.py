@@ -22,6 +22,7 @@ import subprocess
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 from scripts.core import common
@@ -399,6 +400,25 @@ def _copy_binary_entry(
     return True
 
 
+def _stamp_drive_mod_time(exported: Path, mod_time: str) -> None:
+    """Give an exported Google Doc/Sheet/Slide the document's Drive modification date.
+
+    An export is a freshly generated file, so without this it would carry the export
+    time, and `scan` would record that instead of the document's real date.
+
+    Args:
+        exported: Local file produced by the export.
+        mod_time: Drive `ModTime` (RFC 3339) of the native document.
+    """
+    if not mod_time or not exported.is_file():
+        return
+    try:
+        when = datetime.fromisoformat(mod_time.replace("Z", "+00:00"))
+    except ValueError:
+        return
+    common.set_file_times(exported, when)
+
+
 def _export_native_entry(
     entry: dict, remote_name: str, staging_root: Path, rclone_args: Sequence[str] = ()
 ) -> bool:
@@ -438,6 +458,7 @@ def _export_native_entry(
         return False
 
     name = entry.get("Name", "")
+    _stamp_drive_mod_time(dest_dir / f"{name}.{export_ext}", entry.get("ModTime", ""))
     drive_id = entry.get("ID", "")
     sidecar = {
         "id": drive_id,

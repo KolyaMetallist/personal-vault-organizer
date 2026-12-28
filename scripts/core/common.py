@@ -200,17 +200,32 @@ def load_taxonomy(repo_root: Path | None = None) -> dict:
     return load_yaml(path)
 
 
-def load_media_filter(repo_root: Path | None = None) -> dict:
-    """Load `config/media_filter.yaml`.
+def load_media_filter(repo_root: Path | None = None, config: dict | None = None) -> dict:
+    """Load `config/media_filter.yaml`, plus private keep exceptions.
+
+    `config.local.yaml` may list `media_filter_local.keep_path_patterns`:
+    extra regexes appended to `keep_exceptions.path_patterns`, so real
+    personal paths never have to be written to the tracked filter file.
 
     Args:
         repo_root: Repository root override, mainly for tests.
+        config: Parsed `config.local.yaml` mapping, if local exceptions apply.
 
     Returns:
         The parsed media-filter heuristics document.
+
+    Raises:
+        VaultConfigError: If the local keep patterns are not a list of strings.
     """
     root = repo_root or get_repo_root()
-    return load_yaml(root / "config" / "media_filter.yaml")
+    media_filter = load_yaml(root / "config" / "media_filter.yaml")
+    local_patterns = ((config or {}).get("media_filter_local") or {}).get("keep_path_patterns") or []
+    if not isinstance(local_patterns, list) or not all(isinstance(p, str) for p in local_patterns):
+        raise VaultConfigError("media_filter_local.keep_path_patterns must be a list of strings")
+    if local_patterns:
+        keep_exceptions = media_filter.setdefault("keep_exceptions", {})
+        keep_exceptions["path_patterns"] = [*keep_exceptions.get("path_patterns", []), *local_patterns]
+    return media_filter
 
 
 def get_vault_root(config: dict) -> Path:
@@ -340,6 +355,57 @@ def get_orig_dates(path: Path) -> tuple[str, str]:
     created = datetime.fromtimestamp(birthtime if birthtime is not None else st.st_mtime).isoformat()
     modified = datetime.fromtimestamp(st.st_mtime).isoformat()
     return created, modified
+
+
+_SETFILE_DATE_FORMAT = "%m/%d/%Y %H:%M:%S"
+
+
+def set_birthtime(path: Path, when: datetime) -> bool:
+    """Best-effort: set a file's creation date (`st_birthtime`) via `SetFile -d`.
+
+    There is no standard-library way to set `st_birthtime` on macOS, so this
+    shells out to the Xcode command line tools' `SetFile`, which may not be
+    installed.
+
+    Args:
+        path: File or directory to update.
+        when: Creation timestamp; an aware value is converted to local time.
+
+    Returns:
+        True if `SetFile` ran successfully; False if it is unavailable or failed.
+    """
+    local = when.astimezone() if when.tzinfo else when
+    try:
+        result = subprocess.run(
+            ["SetFile", "-d", local.strftime(_SETFILE_DATE_FORMAT), str(path)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
+def set_file_times(path: Path, when: datetime) -> bool:
+    """Set both modification and creation dates of `path` to `when`.
+
+    Used for files generated locally from remote content (e.g. a Google Doc
+    exported to `.docx`), which otherwise carry the export time instead of the
+    document's real date.
+
+    Args:
+        path: File to update.
+        when: Timestamp to apply; a naive value is treated as local time.
+
+    Returns:
+        True if the creation date was set as well; False if only the
+        modification time could be set (`SetFile` unavailable).
+    """
+    timestamp = when.timestamp()
+    os.utime(path, (timestamp, timestamp))
+    return set_birthtime(path, when)
 
 
 def read_keychain_secret(service_name: str) -> str | None:

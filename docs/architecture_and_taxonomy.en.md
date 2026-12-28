@@ -134,6 +134,7 @@ must not be split or renamed.
 4. **Filtering out regular media:**
    * Ordinary photos/videos (`IMG_*.HEIC`, `IMG_*.JPG`, `*.MOV`, `*.MP4` from `Downloads`/`Documents`) are **not moved** into `MyVault`; instead they are written to `reports/plan/excluded_media_report.csv` for a future photo-archive project.
    * **Exceptions (kept):** document scans, screenshots of applications/correspondence, renovation photos from `property_a/`, technical diagrams and schematics from `LABS/`.
+   * **Private exceptions:** extra keep regexes for real personal paths go to `media_filter_local.keep_path_patterns` in the git-ignored `config/config.local.yaml`; they are appended to `keep_exceptions.path_patterns`.
 
 ---
 

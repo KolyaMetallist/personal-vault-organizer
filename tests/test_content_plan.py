@@ -52,6 +52,19 @@ class ContentPlanTests(unittest.TestCase):
         self.assertEqual(review["entries"][1]["document_date"], "2023-05-14")
         self.assertIsNone(review["entries"][2]["suggested_folder"])
 
+    def test_pair_members_with_different_prefixes_get_own_document_date(self) -> None:
+        """A shared pair date is an override only for the member whose prefix differs."""
+        routes = self._routes("renames:\n  IMG_1.HEIC: Parcel_Label\n")
+        review = {"entries": [
+            {"current_path": "med/IMG_1.HEIC", "date_prefix": "2021-03-27"},
+            {"current_path": "med/IMG_1.jpg", "date_prefix": "2021-04-01"},
+        ]}
+        content_plan.plan_review(review, routes, self.vault)
+        heic, jpg = review["entries"]
+        self.assertEqual(jpg["suggested_file_name"], "2021-03-27_Parcel_Label.jpg")
+        self.assertNotIn("document_date", heic)
+        self.assertEqual(jpg["document_date"], "2021-03-27")
+
     def test_nfd_file_names_match_nfc_rename_and_date_keys(self) -> None:
         """macOS NFD names on disk match NFC keys written in the routes YAML."""
         routes = self._routes("renames:\n  'й.pdf': Notice\ndates:\n  'й.pdf': '2020-01-02'\n")
