@@ -33,6 +33,7 @@ from scripts.core import recognize as recognize_mod
 from scripts.core import reconcile
 from scripts.core import scan as scan_mod
 from scripts.core import signed_move
+from scripts.core import source_coverage
 from scripts.core import sync as sync_mod
 from scripts.core import vault_duplicates
 
@@ -184,6 +185,16 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     duplicates_parser.add_argument(
         "--execute", action="store_true", help="Delete the reviewed `remove` paths."
+    )
+
+    coverage_parser = subparsers.add_parser(
+        "source-coverage",
+        help="Read-only check that every file under a source's roots is held by the vault.",
+    )
+    coverage_parser.add_argument("--source", required=True, help="Source id whose enabled roots to check.")
+    coverage_parser.add_argument("--report", type=Path, required=True, help="New private JSON report.")
+    coverage_parser.add_argument(
+        "--rehash", action="store_true", help="Hash every source file instead of reusing unchanged index hashes."
     )
 
     subparsers.add_parser("docs", help="Generate README.md files and 00_CATALOG_INDEX.html.")
@@ -802,6 +813,31 @@ def cmd_reconcile_missing(args: argparse.Namespace, config: dict, conn: sqlite3.
     return 0
 
 
+def cmd_source_coverage(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
+    """Report which source files are held by the vault, without changing anything."""
+    try:
+        result = source_coverage.check_source(conn, config, args.source, args.report, rehash=args.rehash)
+    except (source_coverage.SourceCoverageError, sqlite3.Error, OSError) as exc:
+        print(f"source-coverage: {exc}", file=sys.stderr)
+        return 1
+    counts = result.counts
+    print(f"Checked {len(result.entries)} file(s) of {args.source}:")
+    for category in source_coverage.CATEGORIES:
+        print(f"  {category}: {counts[category]}")
+    print("Folders:")
+    for summary in result.folders:
+        details = ", ".join(f"{name}={summary.counts[name]}" for name in source_coverage.CATEGORIES if summary.counts[name])
+        mark = "ok" if summary.deletable else "KEEP"
+        print(f"  [{mark}] {summary.folder}: {details}")
+    if result.errors:
+        print(f"{len(result.errors)} read error(s); the check is incomplete:", file=sys.stderr)
+        for error in result.errors[:20]:
+            print(f"  {error}", file=sys.stderr)
+    print(f"Private report: {result.report_path}")
+    print("No files or index records changed.")
+    return 0 if not result.errors and counts[source_coverage.NOT_IN_VAULT] == 0 else 2
+
+
 def cmd_duplicates(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
     """Review duplicate vault copies or delete those confirmed in a report."""
     try:
@@ -993,6 +1029,7 @@ def main(argv: list[str]) -> int:
             "recover-index": cmd_recover_index,
             "reconcile-missing": cmd_reconcile_missing,
             "duplicates": cmd_duplicates,
+            "source-coverage": cmd_source_coverage,
             "docs": cmd_docs,
             "intake": cmd_intake,
             "status": cmd_status,

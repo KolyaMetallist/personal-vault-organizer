@@ -294,7 +294,7 @@ def scan_source(
     return stats
 
 
-def _configured_sources(config: dict, only_source: str | None) -> list[tuple[str, Path, bool]]:
+def configured_sources(config: dict, only_source: str | None) -> list[tuple[str, Path, bool]]:
     """Read the scan bounds for enabled sources before scanning any files.
 
     Args:
@@ -344,7 +344,7 @@ def scan_selected_files(
     """
     roots = [
         (Path(os.path.abspath(root)), recursive)
-        for _, root, recursive in _configured_sources(config, source_id)
+        for _, root, recursive in configured_sources(config, source_id)
     ]
     if not roots:
         raise ValueError(f"No enabled source found for {source_id!r}")
@@ -446,7 +446,7 @@ def scan_all(conn: sqlite3.Connection, config: dict, only_source: str | None = N
         ValueError: If a selected source has an invalid recursion setting.
     """
     results: dict[str, ScanStats] = {}
-    for source_id, source_path, recursive in _configured_sources(config, only_source):
+    for source_id, source_path, recursive in configured_sources(config, only_source):
         if not source_path.exists():
             missing = _empty_stats(source_id)
             missing.errors.append(f"{source_path}: configured source path does not exist")

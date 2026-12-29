@@ -165,6 +165,13 @@ of already-missing indexed copies. After review, `reconcile-missing --report PAT
 --execute` records content-based tombstones and refreshes index reports without
 deleting files. It does not refresh the vault catalog or README files.
 
+`source-coverage --source ID --report PATH [--rehash]` runs a read-only check of
+every regular file under a source's enabled roots against the vault (by SHA-256),
+writing a new private JSON report (`0600`) that classifies each file as
+`in_vault`, `removed_from_vault` (tombstoned), `junk` (system/editor junk), or
+`not_in_vault`, with per-folder summaries. It exits `0` only when there are no
+read errors and no `not_in_vault` files.
+
 ## The four agents
 
 See `.agents/agents/*.md` for each agent's full role, inputs, outputs, and hard rules; this

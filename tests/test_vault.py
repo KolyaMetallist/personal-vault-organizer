@@ -38,6 +38,7 @@ from scripts.core import gdrive_import
 from scripts.core import naming
 from scripts.core import plan
 from scripts.core import scan
+from scripts.core import source_coverage
 
 
 def _empty_media_filter() -> dict[str, Any]:
@@ -216,6 +217,106 @@ class SelectedScanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "boolean 'recursive'"):
             scan.scan_all(self.conn, self.config, only_source="work")
         self.assertEqual(list(db.iter_all(self.conn)), [])
+
+
+class SourceCoverageTests(unittest.TestCase):
+    """Tests for the read-only check run before deleting originals on a source."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.docs = self.root / "Documents"
+        self.vault = self.root / "vault"
+        (self.docs / "bank").mkdir(parents=True)
+        (self.docs / "private").mkdir()
+        (self.vault / "_META").mkdir(parents=True)
+        self.conn = db.connect(self.root / "index.db")
+        self.addCleanup(self.conn.close)
+        self.config = {
+            "vault_root": str(self.vault),
+            "sources": [
+                {"source_id": "home", "path": str(self.docs), "enabled": True, "recursive": False},
+                {"source_id": "home", "path": str(self.docs / "bank"), "enabled": True},
+            ],
+        }
+        self.report = self.root / "reports" / "coverage.json"
+
+    def _check(self) -> source_coverage.CoverageResult:
+        return source_coverage.check_source(self.conn, self.config, "home", self.report)
+
+    def test_classifies_files_and_skips_unconfigured_subfolders(self) -> None:
+        (self.docs / "root.pdf").write_bytes(b"kept")
+        (self.vault / "Finance").mkdir()
+        (self.vault / "Finance" / "renamed.pdf").write_bytes(b"kept")
+        (self.docs / "bank" / "old.pdf").write_bytes(b"deleted on purpose")
+        removed_sha = hashlib.sha256(b"deleted on purpose").hexdigest()
+        origin_id = db.upsert_file_record(
+            self.conn,
+            db.FileRecord(
+                source_id="work",
+                source_path="/elsewhere/old.pdf",
+                file_name="old.pdf",
+                ext="pdf",
+                size_bytes=18,
+                sha256=removed_sha,
+                target_rel_path="Finance",
+                target_file_name="old.pdf",
+                status="applied",
+            ),
+        )
+        db.record_deleted_copy(self.conn, origin_id, removed_sha)
+        (self.docs / "bank" / "._old.pdf").write_bytes(b"appledouble")
+        (self.docs / "bank" / "new.pdf").write_bytes(b"never imported")
+        (self.docs / "private" / "secret.pdf").write_bytes(b"out of scope")
+
+        result = self._check()
+
+        by_name = {Path(entry["source_path"]).name: entry for entry in result.entries}
+        self.assertEqual(by_name["root.pdf"]["category"], source_coverage.IN_VAULT)
+        self.assertEqual(by_name["root.pdf"]["vault_path"], "Finance/renamed.pdf")
+        self.assertEqual(by_name["old.pdf"]["category"], source_coverage.REMOVED_FROM_VAULT)
+        self.assertEqual(by_name["old.pdf"]["removed_vault_path"], "Finance/old.pdf")
+        self.assertEqual(by_name["._old.pdf"]["category"], source_coverage.JUNK)
+        self.assertEqual(by_name["new.pdf"]["category"], source_coverage.NOT_IN_VAULT)
+        self.assertNotIn("secret.pdf", by_name)
+        folders = {summary.folder: summary.deletable for summary in result.folders}
+        self.assertEqual(folders, {".": True, "bank": False})
+        self.assertEqual(self.report.stat().st_mode & 0o777, 0o600)
+
+    def test_vault_meta_does_not_count_as_coverage(self) -> None:
+        (self.docs / "root.pdf").write_bytes(b"only in meta")
+        (self.vault / "_META" / "copy.pdf").write_bytes(b"only in meta")
+        result = self._check()
+        self.assertEqual(result.counts[source_coverage.NOT_IN_VAULT], 1)
+
+    def test_changed_source_is_rehashed_instead_of_trusting_index(self) -> None:
+        source = self.docs / "root.pdf"
+        source.write_bytes(b"edited after scan")
+        (self.vault / "stale.pdf").write_bytes(b"scanned version")
+        created, modified = common.get_orig_dates(source)
+        db.upsert_file_record(
+            self.conn,
+            db.FileRecord(
+                source_id="home",
+                source_path=str(source),
+                file_name=source.name,
+                ext="pdf",
+                size_bytes=len(b"scanned version"),
+                sha256=hashlib.sha256(b"scanned version").hexdigest(),
+                created_at_orig=created,
+                modified_at_orig=modified,
+            ),
+        )
+        result = self._check()
+        self.assertEqual(result.entries[0]["category"], source_coverage.NOT_IN_VAULT)
+
+    def test_existing_report_is_not_overwritten(self) -> None:
+        self.report.parent.mkdir()
+        self.report.write_text("keep")
+        with self.assertRaises(source_coverage.SourceCoverageError):
+            self._check()
+        self.assertEqual(self.report.read_text(), "keep")
 
 
 class FileBundlingTests(unittest.TestCase):
@@ -1461,7 +1562,18 @@ class SystemJunkFilterTests(unittest.TestCase):
                 self.assertIsNone(outcome.target_rel_path)
 
     def test_configured_appledouble_filter_excludes_only_the_sidecar(self) -> None:
-        rules = common.load_rules()
+        rules = {
+            "categories": [
+                {
+                    "id": "bank",
+                    "patterns": [r"/bank/"],
+                    "target_rel_path": "02_FINANCE/01_Bank",
+                    "media_class": "document",
+                },
+            ],
+            "never_send_to_llm": [],
+            "never_sync_to_onedrive": [],
+        }
         media_filter = common.load_media_filter()
         directory = "/Volumes/Example Disk/Users/example/Documents/bank/"
 

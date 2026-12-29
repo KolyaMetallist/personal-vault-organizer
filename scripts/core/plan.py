@@ -73,6 +73,24 @@ class ClassificationOutcome:
     override_learned_route: bool = False
 
 
+def is_system_junk(file_name: str, source_path: str, media_filter: dict) -> bool:
+    """Check whether a file is system or editor junk per `media_filter.yaml`.
+
+    Args:
+        file_name: Base name of the file.
+        source_path: Full source path, matched against path patterns.
+        media_filter: Loaded media filter configuration.
+
+    Returns:
+        True if the file matches a junk name, name pattern or path pattern.
+    """
+    return (
+        file_name in media_filter.get("system_junk_filenames", [])
+        or common.match_any_pattern(media_filter.get("system_junk_filename_patterns", []), file_name)
+        or common.match_any_pattern(media_filter.get("system_junk_path_patterns", []), source_path)
+    )
+
+
 def classify_file(
     source_path: str,
     file_name: str,
@@ -108,11 +126,7 @@ def classify_file(
     if common.match_any_pattern(rules.get("never_send_to_llm", []), source_path):
         security_flag = "never_send_to_llm"
 
-    is_junk = (
-        file_name in media_filter.get("system_junk_filenames", [])
-        or common.match_any_pattern(media_filter.get("system_junk_filename_patterns", []), file_name)
-        or common.match_any_pattern(media_filter.get("system_junk_path_patterns", []), source_path)
-    )
+    is_junk = is_system_junk(file_name, source_path, media_filter)
     if is_junk:
         return ClassificationOutcome(
             media_class="system_junk",
