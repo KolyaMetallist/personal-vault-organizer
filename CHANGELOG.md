@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-30
+
+### Added
+- `source-coverage --source ID --report PATH [--rehash]` performs a read-only SHA-256 check of every regular file under a source's enabled roots against the vault, classifying files as `in_vault`, `removed_from_vault`, `junk`, or `not_in_vault` in a private JSON report (`0600`).
+- `gdrive-import` selectively copies Google Drive files or folders into `00_INBOX` via `rclone` (dry-run by default, verifying size and MD5).
+- `set-date` updates modification/creation dates of an applied vault copy and its index record (dry-run by default).
+- Scoped scanning with `scan --path`.
+
+### Changed
+- Sync targets are configuration-driven in `config.local.yaml` (including `source_path`, `ignore_case`, `exclude_rules`, and opt-in `include_in_all: false` entries).
+- Encrypted `rclone.conf` passwords can be read from macOS Keychain.
+- Updated root `README.md` badges: social-style GitHub stars badge and an AI agents & skills badge.
+
+### Fixed
+- Made `SystemJunkFilterTests.test_configured_appledouble_filter_excludes_only_the_sidecar` self-contained so it passes in CI without a local `config/rules.yaml`.
+
 ## [0.4.1] - 2026-12-27
 
 ### Fixed

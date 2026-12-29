@@ -4,6 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/KolyaMetallist/personal-vault-organizer?style=flat-square&label=version&color=7E57C2)](https://github.com/KolyaMetallist/personal-vault-organizer/releases)
 [![Python](https://img.shields.io/badge/python-3.11--3.13-306998?style=flat-square)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-2E7D32.svg?style=flat-square)](LICENSE)
+[![AI Agents & Skills](https://img.shields.io/badge/AI-agents%20%26%20skills-8E24AA?style=flat-square)](docs/harness.md)
 [![PyYAML](https://img.shields.io/pypi/v/PyYAML?label=PyYAML&style=flat-square&color=8C6D1F)](https://pypi.org/project/PyYAML/)
 [![xlrd](https://img.shields.io/pypi/v/xlrd?label=xlrd&style=flat-square&color=558B2F)](https://pypi.org/project/xlrd/)
 [![PyMuPDF](https://img.shields.io/pypi/v/PyMuPDF?label=PyMuPDF&style=flat-square&color=C62828)](https://pypi.org/project/PyMuPDF/)
@@ -23,7 +24,7 @@
 [![ONNX Runtime](https://img.shields.io/pypi/v/onnxruntime?label=ONNX%20Runtime&style=flat-square&color=283593)](https://pypi.org/project/onnxruntime/)
 [![RapidOCR](https://img.shields.io/pypi/v/rapidocr?label=RapidOCR&style=flat-square&color=BF360C)](https://pypi.org/project/rapidocr/)
 [![Last Commit](https://img.shields.io/github/last-commit/KolyaMetallist/personal-vault-organizer?style=flat-square&color=546E7A)](https://github.com/KolyaMetallist/personal-vault-organizer/commits/main)
-[![Stars](https://img.shields.io/github/stars/KolyaMetallist/personal-vault-organizer?style=flat-square&color=8C6D1F)](https://github.com/KolyaMetallist/personal-vault-organizer/stargazers)
+[![Stars](https://img.shields.io/github/stars/KolyaMetallist/personal-vault-organizer?style=social)](https://github.com/KolyaMetallist/personal-vault-organizer)
 
 PyPI badges show the latest available package releases, not necessarily the
 versions installed locally.
