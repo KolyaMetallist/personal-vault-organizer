@@ -33,6 +33,7 @@ from scripts.core import common
 from scripts.core import db
 from scripts.core import dedup
 from scripts.core import file_dates
+from scripts.core import remove as remove_mod
 from scripts.core import gdrive_audit
 from scripts.core import gdrive_import
 from scripts.core import naming
@@ -317,6 +318,78 @@ class SourceCoverageTests(unittest.TestCase):
         with self.assertRaises(source_coverage.SourceCoverageError):
             self._check()
         self.assertEqual(self.report.read_text(), "keep")
+
+
+class RemoveTests(unittest.TestCase):
+    """Tests for `scripts.core.remove.remove_file`."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.vault = self.root / "vault"
+        self.folder = self.vault / "Finance"
+        self.folder.mkdir(parents=True)
+        self.source_file = self.root / "orig.pdf"
+        self.source_file.write_bytes(b"receipt bytes")
+        self.vault_file = self.folder / "receipt.pdf"
+        self.vault_file.write_bytes(b"receipt bytes")
+        self.sha256 = hashlib.sha256(b"receipt bytes").hexdigest()
+        self.conn = db.connect(self.root / "index.db")
+        self.addCleanup(self.conn.close)
+        self.config = {"vault_root": str(self.vault)}
+        self.record_id = db.upsert_file_record(
+            self.conn,
+            db.FileRecord(
+                source_id="personal_mac",
+                source_path=str(self.source_file),
+                file_name="orig.pdf",
+                ext="pdf",
+                size_bytes=len(b"receipt bytes"),
+                sha256=self.sha256,
+                target_rel_path="Finance",
+                target_file_name="receipt.pdf",
+                status="applied",
+            ),
+        )
+
+    def test_dry_run_and_execute_tombstone_and_preserve_source(self) -> None:
+        dry = remove_mod.remove_file(self.conn, self.config, "Finance/receipt.pdf", execute=False)
+        self.assertFalse(dry.executed)
+        self.assertEqual(dry.record_id, self.record_id)
+        self.assertTrue(self.vault_file.exists())
+
+        done = remove_mod.remove_file(self.conn, self.config, "Finance/receipt.pdf", execute=True)
+        self.assertTrue(done.executed)
+        self.assertFalse(self.vault_file.exists())
+        self.assertTrue(self.source_file.exists())
+        row = self.conn.execute("SELECT status FROM files WHERE id = ?", (self.record_id,)).fetchone()
+        self.assertEqual(row[0], "suppressed")
+        tomb = self.conn.execute("SELECT sha256 FROM suppressed_content WHERE sha256 = ?", (self.sha256,)).fetchone()
+        self.assertIsNotNone(tomb)
+
+    def test_refuses_protected_and_source_original_and_changed_files(self) -> None:
+        db.update_fields(self.conn, self.record_id, is_signed_immutable=True)
+        with self.assertRaises(remove_mod.RemoveError):
+            remove_mod.remove_file(self.conn, self.config, "Finance/receipt.pdf", execute=True)
+
+        db.update_fields(self.conn, self.record_id, is_signed_immutable=False, source_path=str(self.vault_file))
+        with self.assertRaises(remove_mod.RemoveError):
+            remove_mod.remove_file(self.conn, self.config, "Finance/receipt.pdf", execute=True)
+
+        db.update_fields(self.conn, self.record_id, source_path=str(self.source_file))
+        self.vault_file.write_bytes(b"modified")
+        with self.assertRaises(remove_mod.RemoveError):
+            remove_mod.remove_file(self.conn, self.config, "Finance/receipt.pdf", execute=True)
+        self.assertTrue(self.vault_file.exists())
+
+    def test_refuses_traversal_meta_and_unindexed(self) -> None:
+        (self.vault / "_META").mkdir()
+        (self.vault / "_META" / "vault.db").write_bytes(b"db")
+        (self.folder / "unindexed.pdf").write_bytes(b"x")
+        for bad in ("../orig.pdf", "_META/vault.db", "Finance/unindexed.pdf", "/etc/passwd"):
+            with self.subTest(path=bad), self.assertRaises(remove_mod.RemoveError):
+                remove_mod.remove_file(self.conn, self.config, bad, execute=False)
 
 
 class FileBundlingTests(unittest.TestCase):

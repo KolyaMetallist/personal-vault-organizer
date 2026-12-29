@@ -31,6 +31,7 @@ from scripts.core import passport_review
 from scripts.core import plan as plan_mod
 from scripts.core import recognize as recognize_mod
 from scripts.core import reconcile
+from scripts.core import remove as remove_mod
 from scripts.core import scan as scan_mod
 from scripts.core import signed_move
 from scripts.core import source_coverage
@@ -195,6 +196,15 @@ def _build_parser() -> argparse.ArgumentParser:
     coverage_parser.add_argument("--report", type=Path, required=True, help="New private JSON report.")
     coverage_parser.add_argument(
         "--rehash", action="store_true", help="Hash every source file instead of reusing unchanged index hashes."
+    )
+
+    remove_parser = subparsers.add_parser(
+        "remove",
+        help="Delete one applied vault copy and record a content tombstone (dry-run by default).",
+    )
+    remove_parser.add_argument("--path", required=True, help="Vault-relative path of the applied file to remove.")
+    remove_parser.add_argument(
+        "--execute", action="store_true", help="Actually delete the vault copy and record the tombstone."
     )
 
     subparsers.add_parser("docs", help="Generate README.md files and 00_CATALOG_INDEX.html.")
@@ -813,6 +823,32 @@ def cmd_reconcile_missing(args: argparse.Namespace, config: dict, conn: sqlite3.
     return 0
 
 
+def cmd_remove(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
+    """Remove one applied vault copy and record a content tombstone."""
+    try:
+        plan = remove_mod.remove_file(conn, config, args.path, execute=args.execute)
+    except (remove_mod.RemoveError, sqlite3.Error, OSError) as exc:
+        print(f"remove: {exc}", file=sys.stderr)
+        return 1
+    if not plan.executed:
+        print(
+            f"Dry-run: would remove {plan.rel_path} (id={plan.record_id}, "
+            f"{plan.size_bytes} bytes, sha256={plan.sha256[:12]}...)."
+        )
+        print("Re-run with --execute to delete the vault copy and record a content tombstone.")
+        return 0
+    print(
+        f"Removed {plan.rel_path} (id={plan.record_id}); "
+        f"recorded content tombstone and suppressed {plan.suppressed_additional} pending record(s)."
+    )
+    try:
+        cmd_docs(args, config, conn)
+    except (OSError, sqlite3.Error) as exc:
+        print(f"File removed and tombstoned, but docs refresh failed: {exc}. Run `./bin/vault docs`.", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_source_coverage(args: argparse.Namespace, config: dict, conn: sqlite3.Connection) -> int:
     """Report which source files are held by the vault, without changing anything."""
     try:
@@ -1029,6 +1065,7 @@ def main(argv: list[str]) -> int:
             "recover-index": cmd_recover_index,
             "reconcile-missing": cmd_reconcile_missing,
             "duplicates": cmd_duplicates,
+            "remove": cmd_remove,
             "source-coverage": cmd_source_coverage,
             "docs": cmd_docs,
             "intake": cmd_intake,

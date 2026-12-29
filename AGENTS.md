@@ -172,6 +172,13 @@ writing a new private JSON report (`0600`) that classifies each file as
 `not_in_vault`, with per-folder summaries. It exits `0` only when there are no
 read errors and no `not_in_vault` files.
 
+`remove --path RELATIVE_PATH [--execute]` removes one applied vault copy and
+records a content tombstone so later scans do not re-import it. Dry-run by
+default; refuses paths outside the vault, `_META`, symlinks, directories, files
+inside indexed directory units, unindexed files, source originals, signed or
+bundled files, and SHA-256 mismatches. Refreshes README files, catalog, and
+reports after `--execute`.
+
 ## The four agents
 
 See `.agents/agents/*.md` for each agent's full role, inputs, outputs, and hard rules; this
