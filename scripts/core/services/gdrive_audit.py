@@ -10,11 +10,12 @@ import shutil
 import sqlite3
 import subprocess
 from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from scripts.core.infra import common, db
+from scripts.core.infra import common, db, fs_safe
 
 logger = logging.getLogger(__name__)
 
@@ -235,18 +236,15 @@ def _entry_size(entry: dict) -> int:
     return size if isinstance(size, int) and size >= 0 else 0
 
 
-def _safe_dest_dir(staging_root: Path, drive_path: str) -> Path | None:
-    """Resolve destination directory for `drive_path`, confined to `staging_root`."""
-    if not drive_path:
-        return None
-    parent = Path(drive_path).parent
-    if parent.is_absolute() or ".." in parent.parts:
-        return None
-    return staging_root / parent
+def _prepare_download(destination: Path) -> None:
+    """Check the output path and create missing staging directories without following links."""
+    with suppress(FileNotFoundError):
+        fs_safe.stat_regular_file_no_symlink(destination)
+    fs_safe.ensure_directory_no_symlink(destination.parent)
 
 
 def _run_rclone_copy(args: list[str]) -> None:
-    """Run an `rclone copy` subprocess and raise if it fails."""
+    """Run an `rclone` transfer and raise if it fails."""
     result = subprocess.run(args, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         raise GdriveAuditError(f"rclone copy failed: {result.stderr.strip()}")
@@ -267,14 +265,13 @@ def _copy_binary_entry(
     warnings: list[str] | None = None,
 ) -> bool:
     """Copy one binary Drive file into the staging folder."""
-    drive_path = str(entry.get("Path") or entry.get("Name") or "")
-    dest_dir = _safe_dest_dir(staging_root, drive_path)
-    if dest_dir is None:
-        _record_warning(f"gdrive-audit: skipping unsafe or empty Drive path {drive_path!r}", warnings)
-        return False
+    drive_path = entry.get("Path") or entry.get("Name")
     try:
-        _run_rclone_copy(["rclone", "copy", f"{remote_name}:{drive_path}", str(dest_dir), *rclone_args])
-    except (GdriveAuditError, OSError) as exc:
+        relative = fs_safe.validate_relative_path(drive_path, label="Drive listing Path")
+        destination = staging_root / relative
+        _prepare_download(destination)
+        _run_rclone_copy(["rclone", "copyto", f"{remote_name}:{relative.as_posix()}", str(destination), *rclone_args])
+    except (GdriveAuditError, fs_safe.UnsafePathError, OSError) as exc:
         _record_warning(f"gdrive-audit: skipping {drive_path!r}: {exc}", warnings)
         return False
     return True
@@ -282,7 +279,7 @@ def _copy_binary_entry(
 
 def _stamp_drive_mod_time(exported: Path, mod_time: str) -> None:
     """Give an exported Google Doc/Sheet/Slide the document's Drive modification date."""
-    if not mod_time or not exported.is_file():
+    if not mod_time:
         return
     try:
         when = datetime.fromisoformat(mod_time.replace("Z", "+00:00"))
@@ -302,37 +299,39 @@ def _export_native_entry(
     export_ext = _GOOGLE_EXPORT_FORMATS.get(entry.get("MimeType", ""))
     if export_ext is None:
         return False
-    drive_path = str(entry.get("Path") or entry.get("Name") or "")
-    dest_dir = _safe_dest_dir(staging_root, drive_path)
-    if dest_dir is None:
-        _record_warning(f"gdrive-audit: skipping unsafe or empty Drive path {drive_path!r}", warnings)
-        return False
+    drive_path = entry.get("Path") or entry.get("Name")
     try:
+        name = fs_safe.validate_name_component(entry.get("Name"), label="Drive listing Name")
+        relative = fs_safe.validate_relative_path(drive_path, label="Drive listing Path")
+        exported = staging_root / relative.parent / f"{name}.{export_ext}"
+        sidecar_path = exported.with_suffix(f".{export_ext}.json")
+        with suppress(FileNotFoundError):
+            fs_safe.stat_regular_file_no_symlink(sidecar_path)
+        _prepare_download(exported)
         _run_rclone_copy(
             [
                 "rclone",
-                "copy",
+                "copyto",
                 f"--drive-export-formats={export_ext}",
-                f"{remote_name}:{drive_path}",
-                str(dest_dir),
+                f"{remote_name}:{relative.as_posix()}",
+                str(exported),
                 *rclone_args,
             ]
         )
-    except (GdriveAuditError, OSError) as exc:
+        fs_safe.stat_regular_file_no_symlink(exported)
+        mod_time = entry.get("ModTime", "")
+        _stamp_drive_mod_time(exported, mod_time)
+        drive_id = entry.get("ID", "")
+        sidecar = {
+            "id": drive_id,
+            "name": name,
+            "webViewLink": f"https://drive.google.com/open?id={drive_id}",
+            "modifiedTime": mod_time,
+        }
+        fs_safe.write_text_atomic(sidecar_path, json.dumps(sidecar, indent=2) + "\n")
+    except (GdriveAuditError, fs_safe.UnsafePathError, OSError) as exc:
         _record_warning(f"gdrive-audit: skipping export of {drive_path!r}: {exc}", warnings)
         return False
-
-    name = entry.get("Name", "")
-    _stamp_drive_mod_time(dest_dir / f"{name}.{export_ext}", entry.get("ModTime", ""))
-    drive_id = entry.get("ID", "")
-    sidecar = {
-        "id": drive_id,
-        "name": name,
-        "webViewLink": f"https://drive.google.com/open?id={drive_id}",
-        "modifiedTime": entry.get("ModTime", ""),
-    }
-    sidecar_path = dest_dir / f"{name}.{export_ext}.json"
-    sidecar_path.write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
     return True
 
 

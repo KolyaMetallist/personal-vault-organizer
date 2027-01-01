@@ -46,10 +46,9 @@ def recover(
     if match is None:
         raise ValueError("Expected embedded data in the pre-replan vault catalog")
     try:
-        fs_safe.require_private_file(mapping_path, label="applied mapping")
-    except fs_safe.UnsafePathError as exc:
+        mapping = fs_safe.read_json_no_symlink(mapping_path, private_label="applied mapping")
+    except (OSError, fs_safe.UnsafePathError) as exc:
         raise ValueError("Expected a private, non-symlink applied mapping (0600)") from exc
-    mapping = json.loads(mapping_path.read_text(encoding="utf-8"))
     if mapping.get("applied") is not True:
         raise ValueError("Expected an applied rename mapping")
     overrides = {entry["record_id"]: entry for entry in mapping["entries"]}

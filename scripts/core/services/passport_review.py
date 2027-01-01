@@ -496,11 +496,9 @@ def load_review_report(report_path: Path) -> PassportReportModel:
         PassportReviewError: If the report is invalid, not private, or already applied.
     """
     try:
-        fs_safe.require_private_file(report_path, label="Review report")
+        raw = fs_safe.read_json_no_symlink(report_path, private_label="Review report")
     except fs_safe.UnsafePathError as exc:
         raise PassportReviewError(str(exc)) from exc
-    try:
-        raw = json.loads(report_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise PassportReviewError(f"Cannot read review report: {exc}") from exc
     if not isinstance(raw, dict) or raw.get("version") != 1:

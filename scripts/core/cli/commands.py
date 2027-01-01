@@ -268,8 +268,7 @@ def _retry_content_dial(conn: sqlite3.Connection, config: common.VaultConfigInpu
     """Retry failed AI calls in `<report-stem>-recognition.json` and rewrite it privately."""
     recognition_path = report_path.with_name(f"{report_path.stem}-recognition.json")
     try:
-        fs_safe.require_private_file(recognition_path, label="Recognition report")
-        payload = json.loads(recognition_path.read_text(encoding="utf-8"))
+        payload = fs_safe.read_json_no_symlink(recognition_path, private_label="Recognition report")
         retried, still = recognize_mod.retry_failed(conn, config, report_path, payload)
         if retried:
             content_plan.write_private_json(recognition_path, payload)

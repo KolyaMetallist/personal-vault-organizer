@@ -130,9 +130,9 @@ def apply_review(conn: sqlite3.Connection, config: common.VaultConfigInput, repo
         ReconcileError: If the report, index, or filesystem has changed.
     """
     try:
-        raw = json.loads(report.read_text(encoding="utf-8"))
+        raw = fs_safe.read_json_no_symlink(report, private_label="Review report")
         model = ReconcileReportModel.model_validate(raw)
-    except (OSError, UnicodeError, json.JSONDecodeError, ValidationError) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError, ValidationError, fs_safe.UnsafePathError) as exc:
         raise ReconcileError(f"Invalid review report: {exc}") from exc
     root = common.get_vault_root(config)
     if model.vault_root != str(root) or not root.is_dir():

@@ -192,28 +192,38 @@ def stat_regular_file_no_symlink(path: Path) -> os.stat_result:
         os.close(parent_fd)
 
 
-def read_json_no_symlink(path: Path) -> Any:
+def read_json_no_symlink(path: Path, *, private_label: str | None = None) -> Any:
     """Read JSON from a regular file without following symlinks in its path.
 
     Args:
         path: JSON file to read.
+        private_label: Require mode `0600` when set; use this label in permission errors.
 
     Returns:
         The decoded JSON value.
 
     Raises:
         OSError: If the file is missing, unsafe, or unreadable.
+        UnsafePathError: If private permissions are required but missing.
         JSONDecodeError: If the file does not contain valid JSON.
     """
     parent_fd = _open_directory(path.parent)
     try:
         fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
-        with os.fdopen(fd, "r", encoding="utf-8") as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                raise OSError(f"Not a regular file: {path}")
-            return json.load(handle)
     finally:
         os.close(parent_fd)
+    try:
+        mode = os.fstat(fd).st_mode
+        if not stat.S_ISREG(mode):
+            raise OSError(f"Not a regular file: {path}")
+        if private_label is not None:
+            _require_private_mode(mode, private_label)
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            fd = -1
+            return json.load(handle)
+    finally:
+        if fd != -1:
+            os.close(fd)
 
 
 def write_new_private_json(
@@ -339,18 +349,25 @@ def _atomic_text_writer(path: Path, *, private: bool) -> Iterator[TextIO]:
 
 
 def require_private_file(path: Path, *, label: str = "report") -> None:
-    """Verify `path` is an existing regular non-symlink file with mode `0600`.
+    """Verify a regular `0600` file without following symlinks in its path.
 
     Args:
         path: File path to inspect.
         label: Context label for error messages.
 
     Raises:
-        UnsafePathError: If the path is a symlink, missing, or not mode `0600`.
+        UnsafePathError: If the path is unsafe, inaccessible, or not mode `0600`.
     """
-    if path.is_symlink() or not path.is_file():
-        raise UnsafePathError(f"{label} must be an existing regular, non-symlink file")
-    if path.stat().st_mode & 0o777 != 0o600:
+    try:
+        mode = stat_regular_file_no_symlink(path).st_mode
+    except OSError as exc:
+        raise UnsafePathError(f"{label} must be an existing regular file without symlinks in its path") from exc
+    _require_private_mode(mode, label)
+
+
+def _require_private_mode(mode: int, label: str) -> None:
+    """Require exactly owner read/write permissions on an inspected file."""
+    if stat.S_IMODE(mode) != 0o600:
         raise UnsafePathError(f"{label} must have private permissions (0600)")
 
 

@@ -116,7 +116,8 @@ need separate review. If a vault file still has a wrong date, fix it with
 `--execute`), which also updates the index.
 The older `<vault_root>/00_Inbox_Staging/from_gdrive_legacy` path is a separate,
 optional staging location used by `gdrive-audit --download-unique`; it is not
-created until needed. Exported Google Docs, Sheets and Slides get the
+created until needed. The audit skips unsafe listing names and symlinked
+staging paths, exports, or sidecars. Exported Google Docs, Sheets and Slides get the
 document's Drive modification date as their modification and creation date, so
 `scan` records the real document date rather than the export time; `gdrive-import`
 does the same. A raw Drive API export does not keep the date.
@@ -284,6 +285,7 @@ member has an exact SHA-256 match outside it.
 ```
 
 - Check every entry: a missing file may have been moved or be temporarily unavailable.
+- Keep the review file at mode `0600` in a directory path without symlinks.
 - Execution rechecks the report, records content-based tombstones and suppresses
   pending or later scanned copies with the same SHA-256, including bundle partners.
 - Missing opaque folder bundles, unavailable directories and incomplete applied

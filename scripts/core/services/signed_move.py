@@ -110,13 +110,11 @@ def _sync_directory(path: Path) -> None:
 def _load_signed_report(report_path: Path) -> SignedReportModel:
     """Read and validate a private `signed-review` manifest."""
     try:
-        fs_safe.require_private_file(report_path, label="Review report")
+        raw = fs_safe.read_json_no_symlink(report_path, private_label="Review report")
+        return SignedReportModel.model_validate(raw)
     except fs_safe.UnsafePathError as exc:
         raise SignedMoveError("Review report must be a private non-symlink file (0600)") from exc
-    try:
-        raw = json.loads(report_path.read_text(encoding="utf-8"))
-        return SignedReportModel.model_validate(raw)
-    except (OSError, json.JSONDecodeError, ValidationError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValidationError) as exc:
         raise SignedMoveError(f"Invalid review report: {exc}") from exc
 
 
@@ -909,16 +907,14 @@ def recover_pending(
     Returns:
         `(state, file_count)` where `state` is `"before"` or `"after"`.
     """
+    if not journal_path.name.endswith("-pending.json"):
+        raise SignedMoveError("Recovery requires a private pending journal (0600)")
     try:
-        if not journal_path.name.endswith("-pending.json"):
-            raise SignedMoveError("Recovery requires a private pending journal (0600)")
-        fs_safe.require_private_file(journal_path, label="Recovery journal")
+        raw = fs_safe.read_json_no_symlink(journal_path, private_label="Recovery journal")
+        journal = PendingJournalModel.model_validate(raw)
     except fs_safe.UnsafePathError as exc:
         raise SignedMoveError("Recovery requires a private pending journal (0600)") from exc
-    try:
-        raw = json.loads(journal_path.read_text(encoding="utf-8"))
-        journal = PendingJournalModel.model_validate(raw)
-    except (OSError, json.JSONDecodeError, ValidationError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValidationError) as exc:
         raise SignedMoveError(f"Invalid pending journal: {exc}") from exc
 
     root = common.get_vault_root(config)

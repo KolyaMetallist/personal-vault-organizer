@@ -526,6 +526,13 @@ class GdriveAuditBucketsTests(unittest.TestCase):
 
     _SEEDED_MD5 = "d41d8cd98f00b204e9800998ecf8427e"
     _SEEDED_FILE_NAME = "report_final.pdf"
+    _NATIVE_ENTRY = {
+        "Path": "Flat/Plan",
+        "Name": "Plan",
+        "ID": "doc-1",
+        "MimeType": "application/vnd.google-apps.document",
+        "ModTime": "2020-03-10T18:38:19.628Z",
+    }
 
     def test_classify_drive_entries_buckets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -585,17 +592,9 @@ class GdriveAuditBucketsTests(unittest.TestCase):
 
     def test_native_export_gets_drive_modification_date(self) -> None:
         def fake_export(args: list[str]) -> None:
-            dest_dir = Path(args[4])
-            dest_dir.mkdir(parents=True, exist_ok=True)
-            (dest_dir / "Plan.docx").write_bytes(b"exported")
+            self.assertEqual(args[1:4], ["copyto", "--drive-export-formats=docx", "remote:Flat/Plan"])
+            Path(args[4]).write_bytes(b"exported")
 
-        entry = {
-            "Path": "Flat/Plan",
-            "Name": "Plan",
-            "ID": "doc-1",
-            "MimeType": "application/vnd.google-apps.document",
-            "ModTime": "2020-03-10T18:38:19.628Z",
-        }
         expected = datetime.fromisoformat("2020-03-10T18:38:19.628+00:00")
         with tempfile.TemporaryDirectory() as tmp:
             staging = Path(tmp)
@@ -603,11 +602,82 @@ class GdriveAuditBucketsTests(unittest.TestCase):
                 patch.object(gdrive_audit, "_run_rclone_copy", side_effect=fake_export),
                 patch.object(common, "set_birthtime", return_value=True) as set_birthtime,
             ):
-                self.assertTrue(gdrive_audit._export_native_entry(entry, "remote", staging))
+                self.assertTrue(gdrive_audit._export_native_entry(self._NATIVE_ENTRY, "remote", staging))
 
             exported = staging / "Flat" / "Plan.docx"
             self.assertAlmostEqual(exported.stat().st_mtime, expected.timestamp(), places=3)
             set_birthtime.assert_called_once_with(exported, expected)
+            sidecar = json.loads(exported.with_suffix(".docx.json").read_text())
+            self.assertEqual(sidecar["name"], "Plan")
+            self.assertEqual(sidecar["modifiedTime"], self._NATIVE_ENTRY["ModTime"])
+
+    def test_native_exports_reject_unsafe_listing_values_before_transfer(self) -> None:
+        """Both the source path and the local export name must be valid."""
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / "staging"
+            for overrides in ({"Name": "../outside"}, {"Name": "nested/name"}, {"Path": "../outside"}):
+                with self.subTest(overrides=overrides):
+                    warnings: list[str] = []
+                    with patch.object(gdrive_audit, "_run_rclone_copy") as copy:
+                        self.assertFalse(gdrive_audit._export_native_entry(
+                            self._NATIVE_ENTRY | overrides, "remote", staging, warnings=warnings
+                        ))
+                    copy.assert_not_called()
+                    self.assertIn("Drive listing", warnings[0])
+            self.assertFalse(staging.exists())
+
+    def test_native_export_refuses_symlinked_staging_paths(self) -> None:
+        """Links to a staging directory, exported file or sidecar stop the transfer."""
+        for link_path in ("staging", "staging/Flat/Plan.docx", "staging/Flat/Plan.docx.json"):
+            with self.subTest(link_path=link_path), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                outside = root / "outside"
+                outside.mkdir()
+                original = outside / "original"
+                original.write_text("unchanged")
+                link = root / link_path
+                link.parent.mkdir(parents=True, exist_ok=True)
+                is_directory = link.name == "staging"
+                link.symlink_to(outside if is_directory else original, target_is_directory=is_directory)
+                warnings: list[str] = []
+                with patch.object(gdrive_audit, "_run_rclone_copy") as copy:
+                    self.assertFalse(gdrive_audit._export_native_entry(
+                        self._NATIVE_ENTRY, "remote", root / "staging", warnings=warnings
+                    ))
+                copy.assert_not_called()
+                self.assertEqual(len(warnings), 1)
+                self.assertEqual(list(outside.iterdir()), [original])
+                self.assertEqual(original.read_text(), "unchanged")
+
+    def test_native_export_checks_the_output_before_stamping(self) -> None:
+        """A non-regular transfer result is neither dated nor given a sidecar."""
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / "staging"
+
+            def fake_export(args: list[str]) -> None:
+                Path(args[4]).mkdir()
+
+            with (
+                patch.object(gdrive_audit, "_run_rclone_copy", side_effect=fake_export),
+                patch.object(common, "set_file_times") as stamp,
+            ):
+                self.assertFalse(gdrive_audit._export_native_entry(self._NATIVE_ENTRY, "remote", staging))
+            stamp.assert_not_called()
+            self.assertFalse((staging / "Flat" / "Plan.docx.json").exists())
+
+    def test_binary_download_refuses_a_symlinked_output_directory(self) -> None:
+        """Binary downloads use the same staging guard as native exports."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            staging = root / "staging"
+            outside = root / "outside"
+            outside.mkdir()
+            staging.symlink_to(outside, target_is_directory=True)
+            entry = {"Path": "Flat/document.pdf"}
+            with patch.object(gdrive_audit, "_run_rclone_copy") as copy:
+                self.assertFalse(gdrive_audit._copy_binary_entry(entry, "remote", staging))
+            copy.assert_not_called()
+            self.assertFalse((outside / "Flat").exists())
 
 
 class GdriveImportTests(unittest.TestCase):
@@ -1150,6 +1220,17 @@ class ContentReviewReportTests(unittest.TestCase):
 
             self.assertFalse((outside / "new.json").exists())
             self.assertEqual(existing.read_text(), "unchanged")
+
+    def test_private_file_check_refuses_symlinked_parent(self) -> None:
+        """An otherwise valid private file cannot be accepted through a directory symlink."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root / "real" / "nested" / "report.json"
+            fs_safe.write_new_private_json(report, {"review": True})
+            fs_safe.require_private_file(report)
+            (root / "linked").symlink_to(root / "real", target_is_directory=True)
+            with self.assertRaises(fs_safe.UnsafePathError):
+                fs_safe.require_private_file(root / "linked" / "nested" / report.name)
 
     def test_report_does_not_truncate_a_hard_link_target(self) -> None:
         """Replacing the generated report does not modify another linked file."""

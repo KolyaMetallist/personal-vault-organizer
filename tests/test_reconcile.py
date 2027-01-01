@@ -96,6 +96,28 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(db.get_by_id(self.conn, other.id).status, "applied")
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM suppressed_content").fetchone()[0], 0)
 
+    def test_unsafe_review_path_is_rejected_before_index_changes(self) -> None:
+        """A valid review must still be private and read through a link-free path."""
+        missing = self._record("missing.txt", b"document")
+        reviewed = self.root / "reviewed"
+        reviewed.mkdir()
+        report = reviewed / "review.json"
+        reconcile.create_review(self.conn, self.config, "quarantine", report)
+        self.report.symlink_to(report)
+        linked_directory = self.root / "linked-review"
+        linked_directory.symlink_to(reviewed, target_is_directory=True)
+
+        for unsafe in (self.report, linked_directory / report.name):
+            with self.subTest(path=unsafe):
+                with self.assertRaisesRegex(reconcile.ReconcileError, "Invalid review report"):
+                    reconcile.apply_review(self.conn, self.config, unsafe)
+
+        report.chmod(0o644)
+        with self.assertRaisesRegex(reconcile.ReconcileError, "0600"):
+            reconcile.apply_review(self.conn, self.config, report)
+        self.assertEqual(db.get_by_id(self.conn, missing.id).status, "applied")
+        self.assertFalse(db.has_suppressed_content(self.conn))
+
     def test_partial_bundle_and_unhashable_copy_are_rejected(self) -> None:
         self._record("signed.pdf", b"document", bundle_id="signed")
         self._record("signed.pdf.p7s", b"signature", bundle_id="signed")
