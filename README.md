@@ -2,10 +2,14 @@
 
 [![Tests](https://img.shields.io/github/actions/workflow/status/KolyaMetallist/personal-vault-organizer/tests.yml?branch=main&label=tests&style=flat-square)](https://github.com/KolyaMetallist/personal-vault-organizer/actions/workflows/tests.yml)
 [![Release](https://img.shields.io/github/v/release/KolyaMetallist/personal-vault-organizer?style=flat-square&label=version&color=7E57C2)](https://github.com/KolyaMetallist/personal-vault-organizer/releases)
-[![Python](https://img.shields.io/badge/python-3.11--3.13-306998?style=flat-square)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/python-3.11--3.14-306998?style=flat-square)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-2E7D32.svg?style=flat-square)](LICENSE)
 [![AI Agents & Skills](https://img.shields.io/badge/AI-agents%20%26%20skills-8E24AA?style=flat-square)](docs/harness.md)
+[![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json&style=flat-square)](https://github.com/astral-sh/uv)
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json&style=flat-square)](https://github.com/astral-sh/ruff)
+[![pytest](https://img.shields.io/pypi/v/pytest?label=pytest&style=flat-square&color=0A9EDC)](https://pypi.org/project/pytest/)
 [![PyYAML](https://img.shields.io/pypi/v/PyYAML?label=PyYAML&style=flat-square&color=8C6D1F)](https://pypi.org/project/PyYAML/)
+[![Pydantic](https://img.shields.io/pypi/v/pydantic?label=Pydantic&style=flat-square&color=E92063)](https://pypi.org/project/pydantic/)
 [![xlrd](https://img.shields.io/pypi/v/xlrd?label=xlrd&style=flat-square&color=558B2F)](https://pypi.org/project/xlrd/)
 [![PyMuPDF](https://img.shields.io/pypi/v/PyMuPDF?label=PyMuPDF&style=flat-square&color=C62828)](https://pypi.org/project/PyMuPDF/)
 [![openpyxl](https://img.shields.io/pypi/v/openpyxl?label=openpyxl&style=flat-square&color=00897B)](https://pypi.org/project/openpyxl/)
@@ -175,8 +179,12 @@ personal-vault-organizer/
 ├── bin/
 │   └── vault                        # CLI entry point (./bin/vault <command>)
 ├── scripts/
-│   ├── core/                        # CLI and modules: scan, plan, apply, recognize,
-│   │                                #  content/passport review, signed moves, catalog, sync
+│   ├── core/
+│   │   ├── domain/                  # pure enums, Pydantic schemas, naming, classify
+│   │   ├── infra/                   # db, fs_safe, common, ai/ (provider, dial_api, dial_usage)
+│   │   ├── services/                # scan, plan, apply, recognize, review, move, sync, catalog
+│   │   ├── cli/                     # parser and subcommand handlers
+│   │   └── *.py                     # backward-compatible alias shims for legacy imports
 │   └── shortcuts/                   # 00_setup.command … 04_intake_new_files.command
 ├── config/
 │   ├── taxonomy.example.yaml        # template → taxonomy.yaml (git-ignored): the
@@ -210,13 +218,22 @@ personal-vault-organizer/
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
 ├── LICENSE
-└── pyproject.toml                    # package metadata, Python range, and dependencies
+├── pyproject.toml                   # package metadata, Python range, dependencies, Ruff config
+└── uv.lock                          # locked dependency graph for reproducible uv installs
 ```
 
-## 🧪 Testing
+## 🧪 Testing & Linting
 
 ```bash
-python3.11 -m venv .venv && source .venv/bin/activate
+uv sync --extra recognition --extra dev
+uv run pytest
+uv run ruff check scripts tests
+```
+
+Or with standard `venv` and `unittest`:
+
+```bash
+python3.14 -m venv .venv && source .venv/bin/activate
 pip install -e ".[recognition,dev]"
 python -m unittest discover -s tests -v
 ```

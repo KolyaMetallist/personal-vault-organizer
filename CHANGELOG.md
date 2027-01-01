@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Layered package layout under `scripts/core/`: `domain/` (pure `StrEnum` types, Pydantic v2 schemas, naming, and classification), `infra/` (`fs_safe`, `db` repository and transaction helpers, `common`, `ai/` clients), `services/` (use-case workflows), and `cli/` (`parser`, `commands`, `__init__`), while preserving backward-compatible alias shims at the legacy `scripts/core/*.py` paths.
+- Pydantic v2 validation schemas (`scripts/core/domain/schemas.py`) for `config.local.yaml` (`VaultConfig`), `rules.yaml`, `media_filter.yaml`, `routes/*.yaml`, review/recovery JSON reports, discriminated `sync_targets`, and AI batch suggestions.
+- Typed `VaultConfigInput` (`VaultConfig | dict[str, Any]`) support across public infra, AI, CLI, and service signatures, plus `common.load_vault_config()` and `common.ensure_config_dict()`.
+- Extracted the former `plan._self_check()` into `tests/test_plan_self_check.py`.
+- Added `uv.lock`, Ruff configuration (`[tool.ruff]`) in `pyproject.toml`, and `uv` support in `scripts/shortcuts/00_setup.command`.
+
+### Changed
+- Raised supported Python range from `>=3.11,<3.14` to `>=3.11,<3.15` (Python 3.14 verified across all direct and recognition dependencies; Python 3.15 remains blocked by `onnxruntime`).
+- Replaced scattered `os.open` (`0600`), Unicode `_nfc`, and relative-path/symlink checks with `scripts/core/infra/fs_safe.py` (using `O_NOFOLLOW`, `O_EXCL`, and atomic replacement).
+- Consolidated direct SQL queries into `scripts/core/infra/db.py` with column allowlisting in `update_fields` and a `transaction()` context manager (keeping explicit commit-outside-rollback handling in `signed_move.py`).
+- Decomposed `passport_review.apply_review` and `signed_move.apply_review` into focused validation, planning, and execution helpers; moved `run_content_recognition` out of `cli` into `services/recognize.py` and extracted `_refresh_vault_docs` in `cli/commands.py`.
+- Introduced `match`/`case` dispatch in `ai_provider`, `plan`, `recognize`, and `sync`, and converted the OCR fallback cascade in `recognize.py` into an ordered stage loop.
+- Updated `README.md` badges (Python `3.11–3.14`, `uv`, `Ruff`, `pytest`, `Pydantic`), project structure tree, testing instructions, and `CONTRIBUTING.md`.
+
+### Fixed
+- Removed cross-module accesses to private `ai_provider` symbols from `dial_api` and `dial_usage`.
+- Added `.ruff_cache/` to `.gitignore`.
+
 ## [0.4.2] - 2026-12-30
 
 ### Added

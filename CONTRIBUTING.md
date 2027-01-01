@@ -24,32 +24,42 @@ bug reports and pull requests are welcome, and review is kept lightweight.
    cd personal-vault-organizer
    ```
 
-2. Create and activate a Python 3.11–3.13 virtual environment:
+2. Create a Python 3.11–3.14 virtual environment and install dependencies (with `uv` recommended):
 
    ```bash
-   python3.11 -m venv .venv && source .venv/bin/activate
+   uv sync --extra recognition --extra dev
    ```
 
-3. Install the project, recognition dependencies, and test tools:
+   Or with `pip`:
 
    ```bash
+   python3.14 -m venv .venv && source .venv/bin/activate
    pip install -e ".[recognition,dev]"
    ```
 
 ## Running Tests
 
-This project uses Python's standard library `unittest`, not `pytest`. Run the full
-suite from the repository root:
+Tests are written with Python's `unittest` framework and can be run with either `unittest` or `pytest`:
 
 ```bash
-python -m unittest discover -s tests -v
+uv run pytest
+# or
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+## Linting
+
+Ruff is configured in `pyproject.toml`:
+
+```bash
+uv run ruff check scripts tests
 ```
 
 ## Code Style
 
 | Aspect           | Convention                                 |
 | ---------------- | ------------------------------------------ |
-| Style guide      | PEP 8                                      |
+| Style guide      | PEP 8 (enforced via Ruff)                  |
 | Max line length  | 120 characters                             |
 | Type annotations | Required on public functions               |
 | Docstrings       | Google-style (`Args`, `Returns`, `Raises`) |
