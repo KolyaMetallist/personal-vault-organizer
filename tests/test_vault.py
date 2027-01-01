@@ -615,7 +615,7 @@ class GdriveImportTests(unittest.TestCase):
 
     _BINARY = b"scan bytes"
 
-    def _fake_rclone(self, calls: list[list[str]], existing: dict[str, bytes] | None = None):
+    def _fake_rclone(self, calls: list[list[str]]):
         binary_md5 = hashlib.md5(self._BINARY).hexdigest()
         listing = [
             {"Path": "a/scan.pdf", "Name": "scan.pdf", "Size": len(self._BINARY), "ModTime": "2020-01-02T03:04:05Z",
@@ -632,13 +632,15 @@ class GdriveImportTests(unittest.TestCase):
             if args[1] == "lsjson":
                 return json.dumps(listing)
             dest = Path(args[3])
-            if "--files-from-raw" not in args:
-                (dest / "a").mkdir(parents=True, exist_ok=True)
-                for rel, data in {"a/scan.pdf": self._BINARY, "Plan.docx": b"docx", **(existing or {})}.items():
-                    if not (dest / rel).exists():
-                        (dest / rel).write_bytes(data)
-            else:
-                (dest / "Doc.xlsx").write_bytes(b"xlsx")
+            contents = {"a/scan.pdf": self._BINARY, "Plan.docx": b"docx", "Doc.xlsx": b"xlsx"}
+            names = Path(args[args.index("--files-from-raw") + 1]).read_text().splitlines()
+            expected = ["a/scan.pdf", "Plan.docx"] if args[2] == "remote:Flat" else ["Doc.xlsx"]
+            self.assertEqual(names, expected)
+            for name in names:
+                target = dest / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if not target.exists():
+                    target.write_bytes(contents[name])
             return ""
 
         return run
@@ -646,7 +648,7 @@ class GdriveImportTests(unittest.TestCase):
     def test_import_verifies_binaries_and_dates_google_exports(self) -> None:
         calls: list[list[str]] = []
         with tempfile.TemporaryDirectory() as tmp:
-            dest_root = Path(tmp) / "inbox"
+            dest_root = Path(tmp) / "inbox" / "batch"
             with (
                 patch.object(gdrive_import, "_run_rclone", side_effect=self._fake_rclone(calls)),
                 patch.object(common, "set_birthtime", return_value=True),
@@ -663,7 +665,7 @@ class GdriveImportTests(unittest.TestCase):
             self.assertEqual((Path(tmp) / "ledger.json").stat().st_mode & 0o777, 0o600)
             copies = [args for args in calls if args[1] == "copy"]
             self.assertTrue(all("--ignore-existing" in args for args in copies))
-            self.assertIn("--files-from-raw", copies[1])
+            self.assertTrue(all("--files-from-raw" in args for args in copies))
 
     def test_import_flags_existing_different_file_and_duplicate_drive_names(self) -> None:
         calls: list[list[str]] = []
@@ -683,6 +685,65 @@ class GdriveImportTests(unittest.TestCase):
     def test_rejects_parent_segments(self) -> None:
         with self.assertRaises(gdrive_import.GdriveImportError):
             gdrive_import.build_import_plan("remote", ["../x"], Path("/unused"))
+
+    def test_rejects_unsafe_paths_returned_by_drive(self) -> None:
+        """Both recursive listings and single-file metadata are untrusted."""
+        for is_dir, name in ((True, "../outside.pdf"), (True, "/absolute.pdf"),
+                             (True, "file.pdf\nsecond.pdf"), (False, "nested/name.pdf")):
+            with self.subTest(is_dir=is_dir, name=name):
+                responses = (
+                    [json.dumps({"IsDir": True}), json.dumps([{"Path": name}])]
+                    if is_dir else [json.dumps({"Name": name})]
+                )
+                with patch.object(gdrive_import, "_run_rclone", side_effect=responses) as rclone:
+                    with self.assertRaisesRegex(gdrive_import.GdriveImportError, "Drive listing"):
+                        gdrive_import.build_import_plan("remote", ["selection"], Path("/unused"))
+                self.assertTrue(all(call.args[0][1] == "lsjson" for call in rclone.call_args_list))
+
+    def test_refuses_symlinked_import_destinations_before_copying(self) -> None:
+        """Reject links above the import root and at planned descendant paths."""
+        for link_path in ("inbox", "inbox/batch/Flat/a", "inbox/batch/Flat/a/scan.pdf"):
+            with self.subTest(link_path=link_path), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                outside = root / "outside"
+                outside.mkdir()
+                original = outside / "original.pdf"
+                original.write_bytes(b"untouched")
+                link = root / link_path
+                link.parent.mkdir(parents=True, exist_ok=True)
+                is_file = link.suffix == ".pdf"
+                link.symlink_to(original if is_file else outside, target_is_directory=not is_file)
+                calls: list[list[str]] = []
+                with patch.object(gdrive_import, "_run_rclone", side_effect=self._fake_rclone(calls)):
+                    import_plan = gdrive_import.build_import_plan("remote", ["Flat"], root / "inbox" / "batch")
+                    with self.assertRaisesRegex(gdrive_import.GdriveImportError, "unsafe destination"):
+                        gdrive_import.execute_import(import_plan, "remote", root / "ledger.json")
+                self.assertFalse(any(cmd[1] == "copy" for cmd in calls))
+                self.assertEqual(list(outside.iterdir()), [original])
+                self.assertEqual(original.read_bytes(), b"untouched")
+
+    def test_verification_does_not_date_a_symlink_target(self) -> None:
+        """A symlink found after copying is not accepted as a native export."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            outside = root / "original.xlsx"
+            outside.write_bytes(b"untouched")
+
+            def run(args: list[str]) -> str:
+                if args[1] == "lsjson":
+                    return json.dumps({"Name": "Doc.xlsx", "Size": -1, "ModTime": "2022-09-29T06:36:50Z"})
+                (Path(args[3]) / "Doc.xlsx").symlink_to(outside)
+                return ""
+
+            with (
+                patch.object(gdrive_import, "_run_rclone", side_effect=run),
+                patch.object(common, "set_file_times") as set_times,
+            ):
+                import_plan = gdrive_import.build_import_plan("remote", ["Doc"], root / "inbox")
+                (entry,) = gdrive_import.execute_import(import_plan, "remote", root / "ledger.json")
+            self.assertFalse(entry["verified"])
+            self.assertIn("symlink", entry["note"])
+            set_times.assert_not_called()
 
 
 class SetDateTests(unittest.TestCase):
@@ -1022,11 +1083,42 @@ class ContentReviewReportTests(unittest.TestCase):
             self.assertEqual({row["review_kind"] for row in rows}, {"content_review", "bundle", "signed_immutable"})
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             self.assertNotIn(str(root / "source"), path.read_text())
-            llm = json.loads((root / "reports" / "plan" / "needs_llm.json").read_text())
+            llm_path = path.with_name("needs_llm.json")
+            self.assertEqual(llm_path.stat().st_mode & 0o777, 0o600)
+            llm = json.loads(llm_path.read_text())
             self.assertFalse(any(item["file_name"] == "Заява2.pdf" for item in llm))
+            llm_path.chmod(0o644)
             _build_plan_in_test_root(conn, {}, {"categories": []}, _empty_media_filter(), root)
             self.assertTrue(path.is_file())
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(llm_path.stat().st_mode & 0o777, 0o600)
+
+    def test_plan_and_refresh_refuse_symlinked_needs_llm_report_paths(self) -> None:
+        """Unsafe queue destinations are rejected before neighboring reports are written."""
+        for directory_link in (True, False):
+            with self.subTest(directory_link=directory_link), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                conn = db.connect(root / "test.db")
+                self.addCleanup(conn.close)
+                outside = root / "outside"
+                outside.mkdir()
+                original = outside / "needs_llm.json"
+                original.write_text("[]")
+                reports_dir = root / "reports" / "plan"
+                if directory_link:
+                    reports_dir.parent.mkdir()
+                    reports_dir.symlink_to(outside, target_is_directory=True)
+                else:
+                    reports_dir.mkdir(parents=True)
+                    (reports_dir / original.name).symlink_to(original)
+                with patch.object(common, "get_repo_root", return_value=root):
+                    with self.assertRaises(OSError):
+                        plan.refresh_reports(conn)
+                    with self.assertRaises(OSError):
+                        plan.build_plan(conn, {}, {"categories": []}, _empty_media_filter())
+                self.assertFalse((reports_dir / "migration_plan.csv").exists())
+                self.assertEqual(list(outside.iterdir()), [original])
+                self.assertEqual(original.read_text(), "[]")
 
     def test_report_refuses_to_follow_a_symlink(self) -> None:
         """Generating the private queue must not overwrite a symlink target."""
@@ -1124,6 +1216,36 @@ class ApplyDestinationCollisionTests(unittest.TestCase):
 
         self.assertIsNone(result)
         self.assertTrue(any("signed, immutable bundle" in note for note in notes))
+
+    def test_apply_refuses_symlinked_parents_before_copying(self) -> None:
+        """Neither ordinary files nor directory bundles can write through a vault link."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            vault = root / "vault"
+            vault.mkdir()
+            outside = root / "outside"
+            outside.mkdir()
+            (vault / "category").symlink_to(outside, target_is_directory=True)
+            file = root / "scan.pdf"
+            file.write_bytes(b"test")
+            folder = root / "bundle"
+            folder.mkdir()
+            (folder / "member.pdf").write_bytes(b"test")
+            conn = db.connect(root / "test.db")
+            self.addCleanup(conn.close)
+            for source in (file, folder):
+                db.upsert_file_record(conn, db.FileRecord(
+                    source_id="test", source_path=str(source), file_name=source.name, ext=source.suffix,
+                    size_bytes=4, sha256=source.name, status="planned",
+                    target_rel_path="category/nested", target_file_name=source.name,
+                ))
+            for execute in (False, True):
+                with self.subTest(execute=execute):
+                    stats = apply.apply_plan(conn, {"vault_root": str(vault)}, mode="copy", execute=execute)
+                    self.assertEqual(stats.applied, 0)
+                    self.assertEqual(len(stats.errors), 2)
+            self.assertEqual(list(outside.iterdir()), [])
+            self.assertEqual(len(list(db.iter_all(conn, status="planned"))), 2)
 
 
 class FileNamingTests(unittest.TestCase):

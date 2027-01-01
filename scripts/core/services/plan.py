@@ -26,7 +26,7 @@ from scripts.core.domain.enums import (
     SecurityFlag,
     strictest_security_flag,
 )
-from scripts.core.infra import common, db
+from scripts.core.infra import common, db, fs_safe
 from scripts.core.infra.ai import dial_api
 from scripts.core.services import dedup
 
@@ -368,9 +368,7 @@ def _write_needs_llm_json(
             )
         items.append(item)
 
-    common.ensure_parent_dir(path)
-    with path.open("w", encoding="utf-8") as fh:
-        json.dump(items, fh, indent=2)
+    fs_safe.write_private_json_atomic(path, items)
 
 
 def _write_excluded_media_csv(records: list[db.FileRecord], path: Path) -> None:
@@ -475,21 +473,23 @@ def refresh_reports(conn: sqlite3.Connection) -> Path:
         Path to the refreshed `migration_plan.csv`.
     """
     reports_dir = common.get_reports_dir("plan")
-    reports_dir.mkdir(parents=True, exist_ok=True)
     records = list(db.iter_all(conn))
     candidates = _needs_llm_candidates(records)
     needs_llm_json = reports_dir / "needs_llm.json"
     suggestions: dict[int, dict] = {}
     try:
-        previous = json.loads(needs_llm_json.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        previous = fs_safe.read_json_no_symlink(needs_llm_json)
+    except FileNotFoundError:
+        previous = []
+    except json.JSONDecodeError as exc:
+        logger.warning("Ignoring invalid suggestions in %s: %s", needs_llm_json, exc)
         previous = []
     candidate_ids = {record.id for record in candidates}
     for item in previous if isinstance(previous, list) else []:
         if isinstance(item, dict) and item.get("id") in candidate_ids and "suggested_target_rel_path" in item:
             suggestions[item["id"]] = item
-    _write_migration_plan_csv(records, reports_dir / "migration_plan.csv")
     _write_needs_llm_json(candidates, needs_llm_json, suggestions)
+    _write_migration_plan_csv(records, reports_dir / "migration_plan.csv")
     _write_excluded_media_csv(records, reports_dir / "excluded_media_report.csv")
     _write_taxonomy_diff(records, reports_dir / "taxonomy_diff.yaml")
     _write_content_review_csv(records, reports_dir / "needs_content_review.csv")
@@ -560,14 +560,13 @@ def build_plan(
             logger.warning(message)
 
     reports_dir = common.get_reports_dir("plan")
-    reports_dir.mkdir(parents=True, exist_ok=True)
     migration_plan_csv = reports_dir / "migration_plan.csv"
     needs_llm_json = reports_dir / "needs_llm.json"
     taxonomy_diff_yaml = reports_dir / "taxonomy_diff.yaml"
     excluded_media_csv = reports_dir / "excluded_media_report.csv"
 
-    _write_migration_plan_csv(final_records, migration_plan_csv)
     _write_needs_llm_json(needs_llm_candidates, needs_llm_json, dial_suggestions)
+    _write_migration_plan_csv(final_records, migration_plan_csv)
     _write_excluded_media_csv(final_records, excluded_media_csv)
     _write_taxonomy_diff(final_records, taxonomy_diff_yaml)
     _write_content_review_csv(final_records, reports_dir / "needs_content_review.csv")

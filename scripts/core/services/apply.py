@@ -5,12 +5,13 @@ from __future__ import annotations
 import shutil
 import sqlite3
 import subprocess
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 from scripts.core.domain.enums import FileStatus
-from scripts.core.infra import common, db
+from scripts.core.infra import common, db, fs_safe
 
 
 @dataclass
@@ -97,27 +98,26 @@ def apply_plan(
     birthtime_skipped = 0
 
     for row in rows:
-        dest = _resolve_destination(row, vault_root, claimed, stats.errors)
-        if dest is None:
-            continue
-        if dest.exists() or dest.is_symlink():
-            stats.errors.append(f"ERROR: destination already exists; refusing to overwrite: {dest}")
-            continue
-
-        if not execute:
-            stats.applied += 1
-            stats.bytes_copied += row.size_bytes
-            continue
-
         try:
-            common.ensure_parent_dir(dest)
+            dest = _resolve_destination(row, vault_root, claimed, stats.errors)
+            if dest is None:
+                continue
+            with suppress(FileNotFoundError):
+                fs_safe.stat_regular_file_no_symlink(dest)
+                stats.errors.append(f"ERROR: destination already exists; refusing to overwrite: {dest}")
+                continue
+            if not execute:
+                stats.applied += 1
+                stats.bytes_copied += row.size_bytes
+                continue
+            fs_safe.ensure_directory_no_symlink(dest.parent)
             if _is_folder_bundle(row):
                 shutil.copytree(row.source_path, dest)
                 copied_ok = True
             else:
                 copied_ok = _copy_ordinary_file(row, dest, mode, stats.errors)
-        except OSError as exc:
-            stats.errors.append(f"ERROR: failed to apply {row.source_path} -> {dest}: {exc}")
+        except (fs_safe.UnsafePathError, OSError) as exc:
+            stats.errors.append(f"ERROR: failed to apply {row.source_path}: {exc}")
             continue
 
         if not copied_ok:
@@ -148,8 +148,13 @@ def _resolve_destination(
     notes: list[str],
 ) -> Path | None:
     """Compute a row's destination path, breaking safe collisions deterministically."""
-    dest_dir = vault_root / row.target_rel_path
-    dest = dest_dir / row.target_file_name
+    folder = row.target_rel_path
+    if folder == ".":
+        dest_dir = vault_root
+    else:
+        dest_dir = vault_root / fs_safe.validate_relative_path(folder, label="indexed destination folder")
+    name = fs_safe.validate_name_component(row.target_file_name, label="indexed destination filename")
+    dest = dest_dir / name
 
     if dest not in claimed or claimed[dest] == row.id:
         claimed[dest] = row.id
@@ -163,17 +168,18 @@ def _resolve_destination(
         )
         return None
 
-    stem, dot, ext = row.target_file_name.rpartition(".")
-    base_stem, suffix = (stem, f"{dot}{ext}") if dot else (row.target_file_name, "")
-    disambiguated = dest_dir / f"{base_stem}__{row.source_id}{suffix}"
+    stem, dot, ext = name.rpartition(".")
+    base_stem, suffix = (stem, f"{dot}{ext}") if dot else (name, "")
+    source_id = fs_safe.validate_name_component(row.source_id, label="indexed source ID")
+    disambiguated = dest_dir / f"{base_stem}__{source_id}{suffix}"
     attempt = 2
     while disambiguated in claimed and claimed[disambiguated] != row.id:
-        disambiguated = dest_dir / f"{base_stem}__{row.source_id}_{attempt}{suffix}"
+        disambiguated = dest_dir / f"{base_stem}__{source_id}_{attempt}{suffix}"
         attempt += 1
 
     notes.append(
         f"NOTE: {row.source_path} collides with another planned file at "
-        f"{dest_dir / row.target_file_name}; applied as {disambiguated.name} instead."
+        f"{dest}; applied as {disambiguated.name} instead."
     )
     claimed[disambiguated] = row.id
     return disambiguated

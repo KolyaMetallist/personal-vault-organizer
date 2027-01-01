@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from scripts.core.domain.schemas import MediaFilterConfig, MediaFilterLocalConfig, RulesConfig, VaultConfig
+from scripts.core.infra import fs_safe
 
 VaultConfigInput = VaultConfig | dict[str, Any]
 
@@ -322,10 +324,21 @@ def get_db_path(config: VaultConfigInput) -> Path:
         config: Parsed `VaultConfig` or `config.local.yaml` mapping.
 
     Returns:
-        Absolute path to `_META/vault.db` under the vault root.
+        Absolute path to the index under the vault root.
+
+    Raises:
+        VaultConfigError: If the database path escapes the vault or is unsafe.
     """
-    db_rel = ensure_config_dict(config).get("db_path", DEFAULT_DB_REL_PATH)
-    return get_vault_root(config) / db_rel
+    try:
+        db_rel = fs_safe.validate_relative_path(
+            ensure_config_dict(config).get("db_path", DEFAULT_DB_REL_PATH), label="db_path"
+        )
+        path = get_vault_root(config) / db_rel
+        with suppress(FileNotFoundError):
+            fs_safe.stat_regular_file_no_symlink(path)
+    except (fs_safe.UnsafePathError, OSError) as exc:
+        raise VaultConfigError(f"Unsafe db_path: {exc}") from exc
+    return path
 
 
 def hash_file_both(path: Path, chunk_size: int = 1 << 20) -> tuple[str, str]:
@@ -558,7 +571,9 @@ def disk_space_guard(target_path: Path, required_bytes: int, *, label: str = "")
     Raises:
         InsufficientDiskSpaceError: If free space is below `required_bytes`.
     """
-    probe = target_path if target_path.exists() else target_path.parent
+    probe = target_path
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
     usage = shutil.disk_usage(probe)
     if usage.free < required_bytes:
         suffix = f" for {label}" if label else ""

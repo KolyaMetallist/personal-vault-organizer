@@ -7,7 +7,7 @@ import sqlite3
 from pathlib import Path
 
 from scripts.core.domain.enums import FileStatus
-from scripts.core.infra import common, db
+from scripts.core.infra import common, db, fs_safe
 
 
 def generate_readmes(conn: sqlite3.Connection, config: common.VaultConfigInput) -> int:
@@ -19,19 +19,26 @@ def generate_readmes(conn: sqlite3.Connection, config: common.VaultConfigInput) 
 
     Returns:
         The number of `README.md` files written.
+
+    Raises:
+        OSError: If an indexed directory or output path is unsafe or unwritable.
     """
     vault_root = common.get_vault_root(config)
-    by_dir: dict[str, list[db.FileRecord]] = {}
+    by_dir: dict[Path, list[db.FileRecord]] = {}
     for row in db.iter_all(conn, status=FileStatus.APPLIED.value):
-        by_dir.setdefault(row.target_rel_path, []).append(row)
+        try:
+            relative = (
+                Path(".") if row.target_rel_path == "."
+                else fs_safe.validate_relative_path(row.target_rel_path, label="indexed README directory")
+            )
+        except fs_safe.UnsafePathError as exc:
+            raise OSError(str(exc)) from exc
+        by_dir.setdefault(relative, []).append(row)
 
-    written = 0
     for rel_path, rows in by_dir.items():
         readme_path = vault_root / rel_path / "README.md"
-        common.ensure_parent_dir(readme_path)
-        readme_path.write_text(_render_readme(rel_path, rows), encoding="utf-8")
-        written += 1
-    return written
+        fs_safe.write_text_atomic(readme_path, _render_readme(rel_path.as_posix(), rows))
+    return len(by_dir)
 
 
 def _render_readme(rel_path: str, rows: list[db.FileRecord]) -> str:
@@ -71,14 +78,16 @@ def generate_catalog_index(conn: sqlite3.Connection, config: common.VaultConfigI
 
     Returns:
         Path to the written `00_CATALOG_INDEX.html` file.
+
+    Raises:
+        OSError: If the catalog destination is unsafe or unwritable.
     """
     vault_root = common.get_vault_root(config)
     rows = list(db.iter_all(conn, status=FileStatus.APPLIED.value))
     tree = _build_tree(rows)
 
     index_path = vault_root / "00_CATALOG_INDEX.html"
-    common.ensure_parent_dir(index_path)
-    index_path.write_text(_render_catalog_html(tree, total_files=len(rows)), encoding="utf-8")
+    fs_safe.write_text_atomic(index_path, _render_catalog_html(tree, total_files=len(rows)))
     return index_path
 
 

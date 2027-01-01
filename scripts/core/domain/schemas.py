@@ -23,6 +23,7 @@ from pydantic import (
 )
 
 from scripts.core.domain.enums import SecurityFlag
+from scripts.core.domain.path_rules import validate_relative_path
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -200,6 +201,13 @@ class VaultConfig(BaseModel):
     ai_api: dict[str, Any] | None = None
     dial_api: dict[str, Any] | None = None
     recognition: RecognitionConfig | None = None
+
+    @field_validator("db_path")
+    @classmethod
+    def _validate_database_path(cls, value: str) -> str:
+        """Require the database filename to be relative to the vault."""
+        validate_relative_path(value, label="db_path")
+        return value
 
     @field_validator("sync_targets", mode="before")
     @classmethod

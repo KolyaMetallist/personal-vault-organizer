@@ -32,6 +32,10 @@ Every `.command` shortcut in `scripts/shortcuts/` is a thin wrapper around
 ./bin/vault status
 ```
 
+Set `db_path` in `config/config.local.yaml` to a path relative to `vault_root`
+(default `_META/vault.db`). The index path cannot use parent traversal or
+symlinked components inside the vault.
+
 The `ext250` sync target checks file contents and does not preserve POSIX
 permission bits, which avoids false re-transfers on external filesystems such
 as ExFAT.
@@ -67,8 +71,9 @@ Place incoming documents in `~/Downloads` or `<vault_root>/00_INBOX`, then:
 `intake` scans the configured inbox paths, updates the index and rebuilds the
 plan; it does not copy files to their final destinations. `apply` copies the
 reviewed planned files, without removing originals, and `docs` refreshes the
-folder READMEs and catalog. Media filters can exclude files; inspect the plan
-and excluded-media report before retiring originals. Applied vault copies
+folder READMEs and catalog. Both refuse symlinked vault destinations. The
+`needs_llm.json` queue is written privately (`0600`). Media filters can exclude
+files; inspect the plan and excluded-media report before retiring originals. Applied vault copies
 should be moved or renamed through the review/apply commands, not manually.
 Files dropped straight into a final category are not automatically indexed.
 
@@ -102,9 +107,10 @@ use `gdrive-import`, then run intake only on the imported folder:
 ./bin/vault intake --path "<vault_root>/00_INBOX/gdrive_import_<date>"
 ```
 
-The import never overwrites existing files, checks size and MD5 of regular
-files, and writes a private ledger to `reports/gdrive_import/`. Preserve the
-originals until every item is accounted for; shortcuts, versions and sharing
+The import copies only files from the validated Drive listing, refuses
+symlinked local destinations, checks size and MD5 of regular files, and writes
+a private ledger to `reports/gdrive_import/`. Existing files are not copied
+over. Preserve the originals until every item is accounted for; shortcuts, versions and sharing
 need separate review. If a vault file still has a wrong date, fix it with
 `./bin/vault set-date --path RELATIVE_PATH --date ISO` (dry-run, then
 `--execute`), which also updates the index.

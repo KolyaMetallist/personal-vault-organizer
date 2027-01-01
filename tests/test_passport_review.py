@@ -854,6 +854,28 @@ class PassportReviewTests(unittest.TestCase):
         self.assertTrue(all(path.is_file() for path in paths))
         self.assertTrue(all(record.target_rel_path == "identity/passport" for record in db.iter_all(self.conn)))
 
+    def test_generated_docs_refuse_symlinked_directories_and_files(self) -> None:
+        """Refreshing documentation leaves files outside the vault unchanged."""
+        copy = self.folder / "scan.pdf"
+        copy.write_bytes(b"scan")
+        self._record(copy)
+        outside = self.base / "outside"
+        outside.mkdir()
+        readme = outside / "README.md"
+        readme.write_text("outside README")
+        self.folder.rename(self.base / "original-folder")
+        self.folder.symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(OSError):
+            catalog.generate_readmes(self.conn, self.config)
+        self.assertEqual(readme.read_text(), "outside README")
+
+        outside_catalog = outside / "catalog.html"
+        outside_catalog.write_text("outside catalog")
+        (self.vault / "00_CATALOG_INDEX.html").symlink_to(outside_catalog)
+        with self.assertRaises(OSError):
+            catalog.generate_catalog_index(self.conn, self.config)
+        self.assertEqual(outside_catalog.read_text(), "outside catalog")
+
     def test_recovery_only_restores_hash_verified_catalog_paths(self) -> None:
         """A stale plan can be repaired without letting evidence bypass hash checks."""
         copy = self.folder / "New_name.txt"

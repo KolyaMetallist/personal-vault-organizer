@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import tempfile
 from collections import Counter
 from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from scripts.core.infra import common, fs_safe
 
@@ -37,11 +37,11 @@ class ImportItem:
 
 @dataclass
 class CopyGroup:
-    """One `rclone copy` invocation (a whole directory or named files in one parent)."""
+    """One `rclone copy` invocation for files selected in the Drive listing."""
 
     remote_dir: str
     dest_dir: Path
-    names: list[str] | None = None
+    names: list[str]
 
 
 @dataclass
@@ -69,11 +69,14 @@ def _run_rclone(args: list[str]) -> str:
     return result.stdout
 
 
-def _normalize_drive_path(raw: str) -> str:
-    """Validate a user-supplied Drive path and strip surrounding slashes."""
-    path = raw.strip().strip("/")
-    if not path or ".." in PurePosixPath(path).parts:
-        raise GdriveImportError(f"invalid Drive path {raw!r}")
+def _validate_drive_path(value: object, *, label: str) -> Path:
+    """Validate a Drive path, including names written to the line-delimited file list."""
+    try:
+        path = fs_safe.validate_relative_path(value, label=label)
+        for part in path.parts:
+            fs_safe.validate_name_component(part, label=label)
+    except fs_safe.UnsafePathError as exc:
+        raise GdriveImportError(str(exc)) from exc
     return path
 
 
@@ -109,26 +112,33 @@ def build_import_plan(
     """
     plan = ImportPlan(dest_root=dest_root)
     for raw in drive_paths:
-        path = _normalize_drive_path(raw)
+        relative = _validate_drive_path(raw.strip().strip("/"), label="Drive selection")
+        path = relative.as_posix()
         stat = json.loads(
             _run_rclone(["rclone", "lsjson", "--hash", "--stat", f"{remote}:{path}", *_RCLONE_FLAGS, *rclone_args])
         )
         if stat.get("IsDir"):
-            dest_dir = dest_root / path
+            dest_dir = dest_root / relative
             entries = json.loads(
                 _run_rclone(
                     ["rclone", "lsjson", "--hash", "-R", "--files-only", f"{remote}:{path}", *_RCLONE_FLAGS, *rclone_args]
                 )
             )
-            plan.groups.append(CopyGroup(remote_dir=path, dest_dir=dest_dir))
-            plan.items.extend(_item(e, f"{path}/{e['Path']}", dest_dir / e["Path"]) for e in entries)
+            names = []
+            for entry in entries:
+                listed = _validate_drive_path(entry.get("Path"), label="Drive listing Path")
+                names.append(listed.as_posix())
+                plan.items.append(_item(entry, (relative / listed).as_posix(), dest_dir / listed))
+            plan.groups.append(CopyGroup(remote_dir=path, dest_dir=dest_dir, names=names))
         else:
-            parent = str(PurePosixPath(path).parent)
-            parent = "" if parent == "." else parent
-            dest_dir = dest_root / parent if parent else dest_root
-            name = str(stat["Name"])
+            parent = "" if relative.parent == Path(".") else relative.parent.as_posix()
+            dest_dir = dest_root / relative.parent
+            try:
+                name = fs_safe.validate_name_component(stat.get("Name"), label="Drive listing Name")
+            except fs_safe.UnsafePathError as exc:
+                raise GdriveImportError(str(exc)) from exc
             plan.groups.append(CopyGroup(remote_dir=parent, dest_dir=dest_dir, names=[name]))
-            plan.items.append(_item(stat, f"{parent}/{name}" if parent else name, dest_dir / name))
+            plan.items.append(_item(stat, (relative.parent / name).as_posix(), dest_dir / name))
 
     counts = Counter(item.drive_path for item in plan.items)
     for item in plan.items:
@@ -140,10 +150,14 @@ def _verify_item(item: ImportItem) -> tuple[bool, str]:
     """Check one copied item and stamp native exports with their Drive date."""
     if item.duplicate_name:
         return False, "several Drive files share this path; only one could be copied - review manually"
-    if not item.local_path.is_file():
+    try:
+        current = fs_safe.stat_regular_file_no_symlink(item.local_path)
+    except FileNotFoundError:
         return False, "missing after copy"
+    except OSError as exc:
+        return False, f"could not verify local file: {exc}"
     if item.kind == "binary":
-        if item.local_path.stat().st_size != item.size or common.md5_file(item.local_path) != item.md5:
+        if current.st_size != item.size or common.md5_file(item.local_path) != item.md5:
             return False, "differs from Drive (existing local file kept, or copy incomplete)"
         return True, ""
     if item.mod_time:
@@ -170,23 +184,29 @@ def execute_import(
         Ledger entries, one per planned item.
 
     Raises:
-        GdriveImportError: If an rclone copy fails.
+        GdriveImportError: If a destination is unsafe or an rclone copy fails.
+        OSError: If writing the file list or private ledger fails.
         InsufficientDiskSpaceError: If the vault volume lacks free space.
     """
+    for item in plan.items:
+        try:
+            with suppress(FileNotFoundError):
+                fs_safe.stat_regular_file_no_symlink(item.local_path)
+        except OSError as exc:
+            raise GdriveImportError(f"unsafe destination {item.local_path}: {exc}") from exc
     common.disk_space_guard(plan.dest_root, plan.known_bytes + 100 * 1024 * 1024, label="gdrive-import")
     for group in plan.groups:
-        group.dest_dir.mkdir(parents=True, exist_ok=True)
-        args = ["rclone", "copy", f"{remote}:{group.remote_dir}", str(group.dest_dir), "--ignore-existing"]
-        if group.names is None:
-            _run_rclone([*args, *_RCLONE_FLAGS, *rclone_args])
-            continue
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt", delete=False) as handle:
-            handle.write("".join(f"{name}\n" for name in group.names))
-            list_path = handle.name
         try:
-            _run_rclone([*args, "--files-from-raw", list_path, *_RCLONE_FLAGS, *rclone_args])
-        finally:
-            os.unlink(list_path)
+            fs_safe.ensure_directory_no_symlink(group.dest_dir)
+        except OSError as exc:
+            raise GdriveImportError(f"unsafe destination directory {group.dest_dir}: {exc}") from exc
+        if not group.names:
+            continue
+        args = ["rclone", "copy", f"{remote}:{group.remote_dir}", str(group.dest_dir), "--ignore-existing"]
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt") as handle:
+            handle.write("".join(f"{name}\n" for name in group.names))
+            handle.flush()
+            _run_rclone([*args, "--files-from-raw", handle.name, *_RCLONE_FLAGS, *rclone_args])
 
     ledger = []
     for item in plan.items:

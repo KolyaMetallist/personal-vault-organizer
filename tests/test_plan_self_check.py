@@ -307,6 +307,32 @@ class PlanSelfCheckTests(unittest.TestCase):
                 self.assertIn("Invalid config.local.yaml", errors.getvalue())
                 self.assertIn(f"recognition.{next(iter(options))}", errors.getvalue())
 
+    def test_init_and_startup_refuse_database_paths_outside_vault(self) -> None:
+        """Invalid paths are rejected before either command opens SQLite."""
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            vault = root / "vault"
+            vault.mkdir()
+            config_dir = root / "config"
+            config_dir.mkdir()
+            outside = root / "outside.db"
+            (vault / "redirect").symlink_to(root, target_is_directory=True)
+            (vault / "linked.db").symlink_to(outside)
+            for path in (str(outside), "../outside.db", "redirect/outside.db", "linked.db"):
+                with self.subTest(path=path):
+                    common.dump_yaml({"vault_root": str(vault), "db_path": path}, config_dir / "config.local.yaml")
+                    errors = io.StringIO()
+                    with (
+                        patch.object(common, "get_repo_root", return_value=root),
+                        patch.object(db, "connect") as connect,
+                        contextlib.redirect_stderr(errors),
+                    ):
+                        self.assertEqual(cli.main(["init"]), 1)
+                        self.assertEqual(cli.main(["status"]), 1)
+                    connect.assert_not_called()
+                    self.assertIn("db_path", errors.getvalue())
+                    self.assertFalse(outside.exists())
+
     def test_plan_rejects_malformed_rules_and_media_filter(self) -> None:
         """Invalid YAML shapes surface as CLI config errors before planning."""
         with TemporaryDirectory() as tmp:

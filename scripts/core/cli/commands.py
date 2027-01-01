@@ -81,14 +81,18 @@ def cmd_init(_args: argparse.Namespace) -> int:
         config_path.write_text(example_path.read_text(encoding="utf-8"), encoding="utf-8")
         print(f"Created {config_path} from {example_path.name}. Edit vault_root and sources, then re-run init.")
 
-    config = common.load_config(config_path)
-    vault_root = common.get_vault_root(config)
+    try:
+        config = common.load_vault_config(config_path)
+        vault_root = common.get_vault_root(config)
+        db_path = common.get_db_path(config)
+    except common.VaultConfigError as exc:
+        print(f"init: {exc}", file=sys.stderr)
+        return 1
     vault_root.mkdir(parents=True, exist_ok=True)
 
     usage = shutil.disk_usage(vault_root)
     print(f"Vault root: {vault_root} ({usage.free / 1e9:.1f} GB free)")
 
-    db_path = common.get_db_path(config)
     db.init_db(db_path)
     print(f"Database ready at {db_path}")
     return 0
@@ -161,7 +165,7 @@ def cmd_gdrive_import(args: argparse.Namespace, config: common.VaultConfigInput,
             return 0
         ledger_path = common.report_path("gdrive_import", f"gdrive_import_{datetime.now():%Y%m%d_%H%M%S}.json")
         ledger = gdrive_import.execute_import(import_plan, remote, ledger_path, rclone_args)
-    except gdrive_import.GdriveImportError as exc:
+    except (gdrive_import.GdriveImportError, OSError) as exc:
         print(f"gdrive-import: {exc}", file=sys.stderr)
         return 1
     failed = [entry for entry in ledger if not entry["verified"]]
@@ -194,7 +198,11 @@ def cmd_plan(args: argparse.Namespace, config: common.VaultConfigInput, conn: sq
     """Handle `vault plan`."""
     rules = common.load_rules()
     media_filter = common.load_media_filter(config=config)
-    result = plan_mod.build_plan(conn, _config_with_dial_override(config, args.dial), rules, media_filter)
+    try:
+        result = plan_mod.build_plan(conn, _config_with_dial_override(config, args.dial), rules, media_filter)
+    except OSError as exc:
+        print(f"plan: {exc}", file=sys.stderr)
+        return 1
     if getattr(args, "json", False):
         payload = {
             "total_files": result.total_files,
@@ -248,7 +256,11 @@ def cmd_apply(args: argparse.Namespace, config: common.VaultConfigInput, conn: s
 
 def cmd_docs(_args: argparse.Namespace, config: common.VaultConfigInput, conn: sqlite3.Connection) -> int:
     """Handle `vault docs`."""
-    _refresh_vault_docs(conn, config)
+    try:
+        _refresh_vault_docs(conn, config)
+    except OSError as exc:
+        print(f"docs: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -652,7 +664,11 @@ def cmd_intake(args: argparse.Namespace, config: common.VaultConfigInput, conn: 
     media_filter = common.load_media_filter(config=cfg_map)
     stat = scan_mod.scan_inbox(conn, cfg_map)
     print(f"[inbox] seen={stat.files_seen} new={stat.files_new} updated={stat.files_updated}")
-    result = plan_mod.build_plan(conn, _config_with_dial_override(cfg_map, args.dial), rules, media_filter)
+    try:
+        result = plan_mod.build_plan(conn, _config_with_dial_override(cfg_map, args.dial), rules, media_filter)
+    except OSError as exc:
+        print(f"intake: {exc}", file=sys.stderr)
+        return 1
     print(
         f"Re-planned: total={result.total_files} needs_llm={result.needs_llm} "
         f"dial_classified={result.dial_classified}"

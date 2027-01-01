@@ -9,13 +9,20 @@ import secrets
 import stat
 import sys
 import unicodedata
-from contextlib import suppress
-from pathlib import Path, PurePosixPath
-from typing import Any
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
+from pathlib import Path
+from typing import Any, TextIO
 
-
-class UnsafePathError(ValueError):
-    """Raised when a relative path, name component, or vault target fails safety checks."""
+from scripts.core.domain.path_rules import (
+    UnsafePathError as UnsafePathError,
+)
+from scripts.core.domain.path_rules import (
+    validate_name_component as validate_name_component,
+)
+from scripts.core.domain.path_rules import (
+    validate_relative_path as validate_relative_path,
+)
 
 
 def nfc(value: str) -> str:
@@ -28,71 +35,6 @@ def nfc(value: str) -> str:
         NFC-normalized string.
     """
     return unicodedata.normalize("NFC", value)
-
-
-def validate_relative_path(
-    value: object,
-    *,
-    label: str = "path",
-    reject_backslashes: bool = True,
-    reject_hidden_or_reserved: bool = False,
-    reserved_top_dirs: frozenset[str] = frozenset(),
-) -> Path:
-    """Validate a non-empty relative path without traversal or absolute segments.
-
-    Args:
-        value: Untrusted path string from a report or CLI argument.
-        label: Context label included in error messages.
-        reject_backslashes: When True, reject backslash separators outright.
-        reject_hidden_or_reserved: When True, reject segments starting with `.` or `_`.
-        reserved_top_dirs: Optional top-level directory names to disallow.
-
-    Returns:
-        Validated relative `Path`.
-
-    Raises:
-        UnsafePathError: If the value fails any safety check.
-    """
-    if not isinstance(value, str) or not value or "\x00" in value or (reject_backslashes and "\\" in value):
-        raise UnsafePathError(f"Invalid relative path in {label}")
-    normalized = value.replace("\\", "/") if not reject_backslashes else value
-    parts = normalized.split("/")
-    posix = PurePosixPath(normalized)
-    if (
-        not posix.parts
-        or posix.is_absolute()
-        or any(part in ("", ".", "..") for part in parts)
-        or (reject_hidden_or_reserved and any(part.startswith((".", "_")) for part in posix.parts))
-        or (reserved_top_dirs and posix.parts[0] in reserved_top_dirs)
-    ):
-        raise UnsafePathError(f"Unsafe relative path in {label}: {value}")
-    return Path(*posix.parts)
-
-
-def validate_name_component(value: object, *, label: str = "name") -> str:
-    """Validate a single safe file or directory name component.
-
-    Args:
-        value: Untrusted name value from a review manifest.
-        label: Context label included in error messages.
-
-    Returns:
-        Validated name string.
-
-    Raises:
-        UnsafePathError: If the value is empty, contains separators, or control chars.
-    """
-    if (
-        not isinstance(value, str)
-        or not value
-        or value in (".", "..")
-        or "/" in value
-        or "\\" in value
-        or "\x00" in value
-        or any(ord(char) < 32 for char in value)
-    ):
-        raise UnsafePathError(f"Invalid file or folder name in {label}")
-    return value
 
 
 def checked_no_symlink(root: Path, relative: Path) -> Path:
@@ -181,8 +123,8 @@ def sync_directory(path: Path) -> None:
         os.close(fd)
 
 
-def _open_parent_directory(path: Path, *, create_parents: bool) -> int:
-    """Open a destination's parent through directory descriptors, refusing symlinks."""
+def _open_directory(path: Path, *, create: bool = False) -> int:
+    """Open a directory through directory descriptors, refusing symlinks."""
     if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
         raise OSError("Safe directory traversal is unsupported on this platform")
 
@@ -195,7 +137,7 @@ def _open_parent_directory(path: Path, *, create_parents: bool) -> int:
 
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     current_fd = os.open(path.anchor or ".", flags)
-    parts = path.parent.parts[1:] if path.is_absolute() else path.parent.parts
+    parts = path.parts[1:] if path.is_absolute() else path.parts
     try:
         for part in parts:
             if part == ".":
@@ -203,7 +145,7 @@ def _open_parent_directory(path: Path, *, create_parents: bool) -> int:
             try:
                 next_fd = os.open(part, flags, dir_fd=current_fd)
             except FileNotFoundError:
-                if not create_parents:
+                if not create:
                     raise
                 with suppress(FileExistsError):
                     os.mkdir(part, dir_fd=current_fd)
@@ -214,6 +156,64 @@ def _open_parent_directory(path: Path, *, create_parents: bool) -> int:
     except BaseException:
         os.close(current_fd)
         raise
+
+
+def ensure_directory_no_symlink(path: Path) -> None:
+    """Create missing directories without following existing symlink components.
+
+    Args:
+        path: Directory to open or create.
+
+    Raises:
+        OSError: If a component cannot be opened or created as a real directory.
+    """
+    os.close(_open_directory(path, create=True))
+
+
+def stat_regular_file_no_symlink(path: Path) -> os.stat_result:
+    """Inspect a regular file without following symlinks in its path.
+
+    Args:
+        path: File to inspect.
+
+    Returns:
+        File metadata.
+
+    Raises:
+        OSError: If the path is missing, unsafe, or not a regular file.
+    """
+    parent_fd = _open_directory(path.parent)
+    try:
+        result = os.stat(path.name, dir_fd=parent_fd, follow_symlinks=False)
+        if not stat.S_ISREG(result.st_mode):
+            raise OSError(f"Not a regular non-symlink file: {path}")
+        return result
+    finally:
+        os.close(parent_fd)
+
+
+def read_json_no_symlink(path: Path) -> Any:
+    """Read JSON from a regular file without following symlinks in its path.
+
+    Args:
+        path: JSON file to read.
+
+    Returns:
+        The decoded JSON value.
+
+    Raises:
+        OSError: If the file is missing, unsafe, or unreadable.
+        JSONDecodeError: If the file does not contain valid JSON.
+    """
+    parent_fd = _open_directory(path.parent)
+    try:
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise OSError(f"Not a regular file: {path}")
+            return json.load(handle)
+    finally:
+        os.close(parent_fd)
 
 
 def write_new_private_json(
@@ -238,7 +238,7 @@ def write_new_private_json(
     Raises:
         OSError: If creation, writing, or synchronization fails.
     """
-    parent_fd = _open_parent_directory(path, create_parents=create_parents)
+    parent_fd = _open_directory(path.parent, create=create_parents)
     try:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         fd = os.open(path.name, flags, 0o600, dir_fd=parent_fd)
@@ -266,42 +266,66 @@ def write_private_json_atomic(path: Path, payload: dict[str, Any] | list[Any], *
     Raises:
         OSError: If the destination is a symlink or atomic replacement fails.
     """
-    parent_fd = _open_parent_directory(path, create_parents=True)
+    with _atomic_text_writer(path, private=True) as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=indent)
+        handle.write("\n")
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    """Atomically write UTF-8 text without following symlinks in its path.
+
+    Args:
+        path: Destination file, which must not be a symlink.
+        text: Content to write.
+
+    Raises:
+        OSError: If the destination is unsafe or atomic replacement fails.
+    """
+    with _atomic_text_writer(path, private=False) as handle:
+        handle.write(text)
+
+
+def _existing_regular_mode(path: Path, parent_fd: int) -> int | None:
+    """Return the existing file mode, or reject a non-regular destination."""
+    try:
+        mode = os.stat(path.name, dir_fd=parent_fd, follow_symlinks=False).st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(mode):
+        raise OSError(f"Refusing to overwrite a non-regular file or symlink: {path}")
+    return mode & 0o777
+
+
+@contextmanager
+def _atomic_text_writer(path: Path, *, private: bool) -> Iterator[TextIO]:
+    """Yield a text stream for descriptor-relative, atomic file replacement."""
+    parent_fd = _open_directory(path.parent, create=True)
     fd = -1
     tmp_name: str | None = None
     try:
-        try:
-            target_mode = os.stat(path.name, dir_fd=parent_fd, follow_symlinks=False).st_mode
-        except FileNotFoundError:
-            target_mode = None
-        if target_mode is not None and stat.S_ISLNK(target_mode):
-            raise OSError(f"Refusing to overwrite symlink: {path}")
+        target_mode = _existing_regular_mode(path, parent_fd)
 
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         for _ in range(100):
             candidate = f".{path.name}.{secrets.token_hex(8)}.tmp"
             try:
-                fd = os.open(candidate, flags, 0o600, dir_fd=parent_fd)
+                fd = os.open(candidate, flags, 0o600 if private else 0o666, dir_fd=parent_fd)
                 tmp_name = candidate
                 break
             except FileExistsError:
                 continue
         else:
-            raise FileExistsError("Could not allocate a private temporary file")
+            raise FileExistsError(f"Could not allocate a temporary file for {path}")
 
-        os.fchmod(fd, 0o600)
+        mode = 0o600 if private else target_mode
+        if mode is not None:
+            os.fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             fd = -1
-            json.dump(payload, handle, ensure_ascii=False, indent=indent)
-            handle.write("\n")
+            yield handle
             handle.flush()
             os.fsync(handle.fileno())
-        try:
-            target_mode = os.stat(path.name, dir_fd=parent_fd, follow_symlinks=False).st_mode
-        except FileNotFoundError:
-            target_mode = None
-        if target_mode is not None and stat.S_ISLNK(target_mode):
-            raise OSError(f"Refusing to overwrite symlink: {path}")
+        _existing_regular_mode(path, parent_fd)
         os.replace(tmp_name, path.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
         tmp_name = None
         os.fsync(parent_fd)
