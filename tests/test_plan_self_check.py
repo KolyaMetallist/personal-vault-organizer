@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sqlite3
 import unittest
@@ -9,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from scripts.core import cli
 from scripts.core.domain.classify import FALLBACK_TARGET_REL_PATH, classify_file
 from scripts.core.domain.schemas import VaultConfig
 from scripts.core.infra import common, db
@@ -272,5 +275,56 @@ class PlanSelfCheckTests(unittest.TestCase):
                 with patch.object(common, "get_repo_root", return_value=root):
                     plan_res = plan.build_plan(conn, cfg, {"categories": []}, {})
                 self.assertEqual(plan_res.total_files, 0)
+            finally:
+                conn.close()
+
+    def test_status_and_plan_json_output_and_warnings(self) -> None:
+        """Verify `--json` emits clean JSON and service warnings are returned, not printed."""
+        with TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            vault_root = root / "vault"
+            vault_root.mkdir()
+            cfg = {"vault_root": str(vault_root), "dial_api": {"enabled": True}}
+            conn = sqlite3.connect(":memory:")
+            conn.row_factory = sqlite3.Row
+            conn.executescript(db.SCHEMA_SQL)
+            try:
+                db.upsert_file_record(
+                    conn,
+                    db.FileRecord(
+                        source_id="docs",
+                        source_path=str(root / "mystery.pdf"),
+                        file_name="mystery.pdf",
+                        ext="pdf",
+                        size_bytes=12,
+                        sha256="a" * 64,
+                    ),
+                )
+                status_args = cli._build_parser().parse_args(["status", "--json"])
+                status_out = io.StringIO()
+                with patch.object(common, "get_repo_root", return_value=root), contextlib.redirect_stdout(status_out):
+                    self.assertEqual(cli.cmd_status(status_args, cfg, conn), 0)
+                status_payload = json.loads(status_out.getvalue())
+                self.assertEqual(status_payload["status_counts"], {"scanned": 1})
+                self.assertEqual(status_payload["vault_root"], str(vault_root.resolve()))
+                self.assertFalse(status_payload["gdrive_audit_report_present"])
+
+                plan_args = cli._build_parser().parse_args(["plan", "--json"])
+                plan_out = io.StringIO()
+                plan_err = io.StringIO()
+                with (
+                    patch.object(common, "get_repo_root", return_value=root),
+                    patch.object(common, "load_rules", return_value={"categories": []}),
+                    patch.object(common, "load_media_filter", return_value={}),
+                    contextlib.redirect_stdout(plan_out),
+                    contextlib.redirect_stderr(plan_err),
+                ):
+                    self.assertEqual(cli.cmd_plan(plan_args, cfg, conn), 0)
+                plan_payload = json.loads(plan_out.getvalue())
+                self.assertEqual(plan_payload["total_files"], 1)
+                self.assertEqual(plan_payload["needs_llm"], 1)
+                self.assertEqual(len(plan_payload["warnings"]), 1)
+                self.assertIn("skipping DIAL batch classification", plan_payload["warnings"][0])
+                self.assertEqual(plan_err.getvalue(), "")
             finally:
                 conn.close()

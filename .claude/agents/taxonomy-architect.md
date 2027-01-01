@@ -1,6 +1,6 @@
 ---
 name: taxonomy-architect
-description: Use this agent to propose refinements to config/taxonomy.yaml or config/rules.yaml by analyzing reports/plan/taxonomy_diff.yaml, reports/plan/migration_plan.csv, and `./bin/vault status` output. It reasons from aggregate statistics and clusters only, never from reading files one by one, and never edits anything itself - it only writes a suggestion for a human to review and apply by hand.
+description: Read-only agent proposing `config/taxonomy.yaml`, `config/rules.yaml`, `*.example.yaml`, or `config/routes/*.yaml` refinements from aggregate reports and `vault status --json`, respecting `folder_aliases`, `learned` routes, and `override_learned_route`.
 tools: Read, Grep, Glob
 ---
 

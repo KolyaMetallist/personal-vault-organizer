@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import csv
 import json
+import logging
 import os
 import sqlite3
-import sys
 import tempfile
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from scripts.core.domain import naming
@@ -29,6 +29,8 @@ from scripts.core.domain.enums import (
 from scripts.core.infra import common, db
 from scripts.core.infra.ai import dial_api
 from scripts.core.services import dedup
+
+logger = logging.getLogger(__name__)
 
 _FALLBACK_TARGET_REL_PATH = FALLBACK_TARGET_REL_PATH
 _EXAMPLE_PATHS_PER_CLUSTER = 5
@@ -70,6 +72,7 @@ class PlanResult:
     needs_llm_json: Path
     taxonomy_diff_yaml: Path
     excluded_media_csv: Path
+    warnings: list[str] = field(default_factory=list)
 
 
 def _enforce_bundle_consistency(conn: sqlite3.Connection, records: list[db.FileRecord]) -> int:
@@ -541,6 +544,7 @@ def build_plan(
 
     needs_llm_candidates = _needs_llm_candidates(final_records)
     dial_suggestions: dict[int, dict] = {}
+    warnings: list[str] = []
     if needs_llm_candidates:
         try:
             if dial_api.is_enabled(config):
@@ -551,7 +555,9 @@ def build_plan(
                 suggestions = dial_api.classify_needs_llm_batch(items, config)
                 dial_suggestions = {suggestion["id"]: suggestion for suggestion in suggestions}
         except (dial_api.DialApiError, KeyError) as exc:
-            print(f"plan: skipping DIAL batch classification: {exc}", file=sys.stderr)
+            message = f"plan: skipping DIAL batch classification: {exc}"
+            warnings.append(message)
+            logger.warning(message)
 
     reports_dir = common.get_reports_dir("plan")
     reports_dir.mkdir(parents=True, exist_ok=True)
@@ -584,4 +590,5 @@ def build_plan(
         needs_llm_json=needs_llm_json,
         taxonomy_diff_yaml=taxonomy_diff_yaml,
         excluded_media_csv=excluded_media_csv,
+        warnings=warnings,
     )

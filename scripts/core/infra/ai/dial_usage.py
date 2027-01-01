@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -12,6 +13,8 @@ from typing import Any
 
 from scripts.core.infra import common, fs_safe
 from scripts.core.infra.ai import ai_provider
+
+logger = logging.getLogger(__name__)
 
 _NoRedirect = ai_provider.NoRedirectHandler
 
@@ -90,6 +93,6 @@ def create_snapshot(config: common.VaultConfigInput, report: Path) -> bool:
     except OSError as exc:
         raise DialUsageError(f"Cannot create private report {report}: {exc}") from exc
     for path, result in results.items():
-        print(f"{path}: {result.get('error', 'HTTP ' + str(result.get('status')))}")
-    print(f"Report: {report}")
+        logger.info("%s: %s", path, result.get("error", "HTTP " + str(result.get("status"))))
+    logger.info("Report: %s", report)
     return "data" in model_result and "error" not in model_result

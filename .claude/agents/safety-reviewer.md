@@ -1,6 +1,6 @@
 ---
 name: safety-reviewer
-description: Use this agent as a read-only pre-flight audit of reports/plan/migration_plan.csv and the vault database before running `vault apply --execute` or `vault sync --execute` for real. It checks signed-bundle integrity, never_send_to_llm leakage, never_sync_to_onedrive placement, and plain-language clarity, and reports pass/fail findings without changing anything.
+description: Read-only pre-flight audit before `--execute` apply, sync, or reviewed vault mutations. Checks protected bundles/opaque folders, tombstoned content, destination uniqueness, `never_send_to_llm` leakage, sync `exclude_rules`, and clarity; returns structured PASS/FAIL findings without modifying anything.
 tools: Read, Grep, Glob
 ---
 

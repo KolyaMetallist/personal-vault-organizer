@@ -5,16 +5,18 @@ from __future__ import annotations
 import csv
 import html
 import json
+import logging
 import shutil
 import sqlite3
 import subprocess
-import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 from scripts.core.infra import common, db
+
+logger = logging.getLogger(__name__)
 
 _GOOGLE_NATIVE_PREFIX = "application/vnd.google-apps."
 _GOOGLE_EXPORT_FORMATS: dict[str, str] = {
@@ -55,6 +57,7 @@ class GdriveAuditResult:
     name_collision_diff_hash: int
     report_csv_path: Path
     report_html_path: Path
+    warnings: list[str] = field(default_factory=list)
 
 
 def _looks_shared_with_me(entry: dict) -> bool:
@@ -249,19 +252,30 @@ def _run_rclone_copy(args: list[str]) -> None:
         raise GdriveAuditError(f"rclone copy failed: {result.stderr.strip()}")
 
 
+def _record_warning(message: str, warnings: list[str] | None) -> None:
+    """Append a warning to `warnings` when provided, and log it."""
+    if warnings is not None:
+        warnings.append(message)
+    logger.warning(message)
+
+
 def _copy_binary_entry(
-    entry: dict, remote_name: str, staging_root: Path, rclone_args: Sequence[str] = ()
+    entry: dict,
+    remote_name: str,
+    staging_root: Path,
+    rclone_args: Sequence[str] = (),
+    warnings: list[str] | None = None,
 ) -> bool:
     """Copy one binary Drive file into the staging folder."""
     drive_path = str(entry.get("Path") or entry.get("Name") or "")
     dest_dir = _safe_dest_dir(staging_root, drive_path)
     if dest_dir is None:
-        print(f"gdrive-audit: skipping unsafe or empty Drive path {drive_path!r}", file=sys.stderr)
+        _record_warning(f"gdrive-audit: skipping unsafe or empty Drive path {drive_path!r}", warnings)
         return False
     try:
         _run_rclone_copy(["rclone", "copy", f"{remote_name}:{drive_path}", str(dest_dir), *rclone_args])
     except (GdriveAuditError, OSError) as exc:
-        print(f"gdrive-audit: skipping {drive_path!r}: {exc}", file=sys.stderr)
+        _record_warning(f"gdrive-audit: skipping {drive_path!r}: {exc}", warnings)
         return False
     return True
 
@@ -278,7 +292,11 @@ def _stamp_drive_mod_time(exported: Path, mod_time: str) -> None:
 
 
 def _export_native_entry(
-    entry: dict, remote_name: str, staging_root: Path, rclone_args: Sequence[str] = ()
+    entry: dict,
+    remote_name: str,
+    staging_root: Path,
+    rclone_args: Sequence[str] = (),
+    warnings: list[str] | None = None,
 ) -> bool:
     """Export one native Google Doc/Sheet/Slide and write its sidecar JSON."""
     export_ext = _GOOGLE_EXPORT_FORMATS.get(entry.get("MimeType", ""))
@@ -287,7 +305,7 @@ def _export_native_entry(
     drive_path = str(entry.get("Path") or entry.get("Name") or "")
     dest_dir = _safe_dest_dir(staging_root, drive_path)
     if dest_dir is None:
-        print(f"gdrive-audit: skipping unsafe or empty Drive path {drive_path!r}", file=sys.stderr)
+        _record_warning(f"gdrive-audit: skipping unsafe or empty Drive path {drive_path!r}", warnings)
         return False
     try:
         _run_rclone_copy(
@@ -301,7 +319,7 @@ def _export_native_entry(
             ]
         )
     except (GdriveAuditError, OSError) as exc:
-        print(f"gdrive-audit: skipping export of {drive_path!r}: {exc}", file=sys.stderr)
+        _record_warning(f"gdrive-audit: skipping export of {drive_path!r}: {exc}", warnings)
         return False
 
     name = entry.get("Name", "")
@@ -318,13 +336,19 @@ def _export_native_entry(
     return True
 
 
-def download_unique_files(classified: ClassifiedEntries, remote_name: str, config: common.VaultConfigInput) -> int:
+def download_unique_files(
+    classified: ClassifiedEntries,
+    remote_name: str,
+    config: common.VaultConfigInput,
+    warnings: list[str] | None = None,
+) -> int:
     """Download unique binary files and export native Google docs to staging.
 
     Args:
         classified: Buckets produced by `classify_drive_entries`.
         remote_name: Name of the configured rclone Drive remote.
         config: Loaded configuration.
+        warnings: Optional list receiving human-readable skip messages.
 
     Returns:
         Total count of files successfully downloaded or exported.
@@ -333,10 +357,10 @@ def download_unique_files(classified: ClassifiedEntries, remote_name: str, confi
     rclone_args = common.rclone_password_args(config)
     downloaded = 0
     for entry in classified.binary_unique_in_drive:
-        if _copy_binary_entry(entry, remote_name, staging_root, rclone_args):
+        if _copy_binary_entry(entry, remote_name, staging_root, rclone_args, warnings=warnings):
             downloaded += 1
     for entry in classified.google_native_unique:
-        if _export_native_entry(entry, remote_name, staging_root, rclone_args):
+        if _export_native_entry(entry, remote_name, staging_root, rclone_args, warnings=warnings):
             downloaded += 1
     return downloaded
 
@@ -375,11 +399,12 @@ def run_gdrive_audit(
     classified = classify_drive_entries(conn, entries)
     csv_path, html_path = write_gdrive_audit_reports(classified, config)
 
+    warnings: list[str] = []
     if download_unique:
         estimated_bytes = sum(_entry_size(e) for e in classified.binary_unique_in_drive)
         estimated_bytes += sum(_entry_size(e) for e in classified.google_native_unique)
         common.disk_space_guard(common.get_vault_root(config), estimated_bytes, label="gdrive-audit --download-unique")
-        download_unique_files(classified, remote_name, config)
+        download_unique_files(classified, remote_name, config, warnings=warnings)
 
     return GdriveAuditResult(
         exact_dup_local=len(classified.exact_dup_local),
@@ -388,4 +413,5 @@ def run_gdrive_audit(
         name_collision_diff_hash=len(classified.name_collision_diff_hash),
         report_csv_path=csv_path,
         report_html_path=html_path,
+        warnings=warnings,
     )

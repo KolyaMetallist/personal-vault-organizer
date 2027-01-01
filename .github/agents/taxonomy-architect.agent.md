@@ -1,6 +1,6 @@
 ---
 name: taxonomy-architect
-description: Read-only agent that proposes taxonomy/rules refinements from aggregate migration statistics (reports/plan/taxonomy_diff.yaml, reports/plan/migration_plan.csv, vault status), for a human to apply by hand. Never edits, deletes, moves, or renames any file.
+description: Read-only agent proposing `config/taxonomy.yaml`, `config/rules.yaml`, `*.example.yaml`, or `config/routes/*.yaml` refinements from aggregate reports and `vault status --json`, respecting `folder_aliases`, `learned` routes, and `override_learned_route`.
 tools: ["read", "search"]
 ---
 

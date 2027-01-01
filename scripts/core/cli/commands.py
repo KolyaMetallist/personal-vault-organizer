@@ -134,6 +134,8 @@ def cmd_gdrive_audit(args: argparse.Namespace, config: common.VaultConfigInput, 
     )
     print(f"Report: {result.report_csv_path}")
     print(f"Report: {result.report_html_path}")
+    for warning in result.warnings:
+        print(warning, file=sys.stderr)
     return 0
 
 
@@ -193,6 +195,26 @@ def cmd_plan(args: argparse.Namespace, config: common.VaultConfigInput, conn: sq
     rules = common.load_rules()
     media_filter = common.load_media_filter(config=config)
     result = plan_mod.build_plan(conn, _config_with_dial_override(config, args.dial), rules, media_filter)
+    if getattr(args, "json", False):
+        payload = {
+            "total_files": result.total_files,
+            "duplicates": result.duplicates,
+            "bundles": result.bundles,
+            "needs_llm": result.needs_llm,
+            "excluded_media": result.excluded_media,
+            "dial_classified": result.dial_classified,
+            "reports": {
+                "migration_plan_csv": str(result.migration_plan_csv),
+                "needs_llm_json": str(result.needs_llm_json),
+                "taxonomy_diff_yaml": str(result.taxonomy_diff_yaml),
+                "excluded_media_csv": str(result.excluded_media_csv),
+            },
+            "warnings": result.warnings,
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    for warning in result.warnings:
+        print(warning, file=sys.stderr)
     print(
         f"total={result.total_files} duplicates={result.duplicates} bundles={result.bundles} "
         f"needs_llm={result.needs_llm} excluded_media={result.excluded_media} "
@@ -634,17 +656,26 @@ def cmd_intake(args: argparse.Namespace, config: common.VaultConfigInput, conn: 
     return 0
 
 
-def cmd_status(_args: argparse.Namespace, config: common.VaultConfigInput, conn: sqlite3.Connection) -> int:
+def cmd_status(args: argparse.Namespace, config: common.VaultConfigInput, conn: sqlite3.Connection) -> int:
     """Handle `vault status`."""
     counts = db.count_by_status(conn)
     vault_root = common.get_vault_root(config)
     usage = shutil.disk_usage(vault_root) if vault_root.exists() else None
+    audit_csv = common.report_path("audit", "gdrive_audit.csv")
+    if getattr(args, "json", False):
+        payload = {
+            "status_counts": dict(sorted(counts.items())),
+            "vault_root": str(vault_root),
+            "free_bytes": usage.free if usage is not None else None,
+            "gdrive_audit_report_present": audit_csv.exists(),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
     print("Status by lifecycle stage:")
     for status, count in sorted(counts.items()):
         print(f"  {status}: {count}")
     if usage is not None:
         print(f"Free space at {vault_root}: {usage.free / 1e9:.1f} GB")
-    audit_csv = common.report_path("audit", "gdrive_audit.csv")
     print(f"gdrive-audit report present: {audit_csv.exists()}")
     return 0
 
@@ -656,7 +687,9 @@ def cmd_dial_usage(args: argparse.Namespace, config: common.VaultConfigInput) ->
         if report is None:
             report = common.report_path("dial", f"dial_usage_{datetime.now():%Y%m%d_%H%M%S}.json")
             common.ensure_parent_dir(report)
-        return 0 if dial_usage.create_snapshot(config, report) else 1
+        ok = dial_usage.create_snapshot(config, report)
+        print(f"Report: {report}")
+        return 0 if ok else 1
     except (dial_usage.DialUsageError, OSError, ValueError) as exc:
         print(f"dial-usage: {exc}", file=sys.stderr)
         return 1

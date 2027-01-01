@@ -23,8 +23,11 @@ Run this workflow from the repository root:
    the impact, stop and investigate before asking for confirmation; never
    interpret a reported count of zero as proof that no changes are needed.
 4. Summarize the target, transfers, deletions, exclusions, warnings and any
-   uncertainty. Obtain explicit confirmation in the current conversation
-   before executing. If the preview looks wrong, stop instead.
+   uncertainty. For sensitive targets or unclear exclusions, optionally run the
+   read-only `safety-reviewer` agent with the preview log and sanitized target
+   settings (never secrets) before proceeding. Obtain explicit confirmation in the
+   current conversation before executing. If the preview or audit looks wrong, stop
+   instead.
 5. After confirmation, run `./bin/vault sync --target <target> --execute`.
    Check its result and log for errors or skipped targets. Then run the same
    target's dry-run again and inspect its log for outstanding changes. Report

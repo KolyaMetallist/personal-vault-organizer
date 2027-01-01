@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `--json` machine-readable output flag on `vault plan` and `vault status` for harness/agent integrations.
 - Layered package layout under `scripts/core/`: `domain/` (pure `StrEnum` types, Pydantic v2 schemas, naming, and classification), `infra/` (`fs_safe`, `db` repository and transaction helpers, `common`, `ai/` clients), `services/` (use-case workflows), and `cli/` (`parser`, `commands`, `__init__`), while preserving backward-compatible alias shims at the legacy `scripts/core/*.py` paths.
 - Pydantic v2 validation schemas (`scripts/core/domain/schemas.py`) for `config.local.yaml` (`VaultConfig`), `rules.yaml`, `media_filter.yaml`, `routes/*.yaml`, review/recovery JSON reports, discriminated `sync_targets`, and AI batch suggestions.
 - Typed `VaultConfigInput` (`VaultConfig | dict[str, Any]`) support across public infra, AI, CLI, and service signatures, plus `common.load_vault_config()` and `common.ensure_config_dict()`.
@@ -21,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Decomposed `passport_review.apply_review` and `signed_move.apply_review` into focused validation, planning, and execution helpers; moved `run_content_recognition` out of `cli` into `services/recognize.py` and extracted `_refresh_vault_docs` in `cli/commands.py`.
 - Introduced `match`/`case` dispatch in `ai_provider`, `plan`, `recognize`, and `sync`, and converted the OCR fallback cascade in `recognize.py` into an ordered stage loop.
 - Updated `README.md` badges (Python `3.11–3.14`, `uv`, `Ruff`, `pytest`, `Pydantic`), project structure tree, testing instructions, and `CONTRIBUTING.md`.
+- Replaced remaining `print()` calls in `scripts/core/services/` (`plan`, `gdrive_audit`) and `scripts/core/infra/ai/dial_usage.py` with structured `warnings` fields and `logging`, emitting warnings in `cli/commands.py`.
+- Refreshed all four canonical agent definitions under `.agents/agents/` (plus `.claude/agents/` and `.github/agents/` adapter descriptions) and updated `vault-scan`, `vault-apply`, and `vault-sync` skills to reflect current protections, `ClassificationSuggestion`, `folder_aliases`/`learned` routes, README marker safety, `--json` output, and optional `safety-reviewer` pre-flight audits.
 
 ### Fixed
 - Removed cross-module accesses to private `ai_provider` symbols from `dial_api` and `dial_usage`.

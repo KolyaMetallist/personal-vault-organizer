@@ -27,6 +27,7 @@ def _add_storage_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
         default=None,
         help="Enable or disable the configured AI classifier for this run; --dial is a legacy alias.",
     )
+    plan_parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON summary to stdout.")
 
     apply_parser = subparsers.add_parser("apply", help="Lay files out under the vault root.")
     apply_parser.add_argument("--mode", choices=["clone", "copy"], default="clone")
@@ -53,7 +54,8 @@ def _add_storage_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
         "--path", action="append", type=Path, help="Scan only this inbox folder instead of inbox_paths; repeatable."
     )
 
-    subparsers.add_parser("status", help="Print a summary of the vault database.")
+    status_parser = subparsers.add_parser("status", help="Print a summary of the vault database.")
+    status_parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON summary to stdout.")
 
 
 def _add_review_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
