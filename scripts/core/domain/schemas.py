@@ -290,10 +290,11 @@ class RouteEntryModel(BaseModel):
     @field_validator("folder")
     @classmethod
     def _validate_folder(cls, value: str) -> str:
-        """Normalize and require a non-empty folder string."""
+        """Normalize and require a safe, non-hidden vault-relative folder."""
         cleaned = value.strip("/")
         if not cleaned:
             raise ValueError("Route needs a folder")
+        validate_relative_path(cleaned, label="route folder", reject_hidden_or_reserved=True)
         return cleaned
 
     @model_validator(mode="after")
@@ -342,7 +343,7 @@ class ClassificationSuggestion(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    id: int
+    id: StrictInt
     suggested_target_rel_path: str
     suggested_category: str
     confidence: float = Field(ge=0.0, le=1.0)

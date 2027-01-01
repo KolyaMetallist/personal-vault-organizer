@@ -109,12 +109,13 @@ def remove_file(
         )
 
     try:
-        with db.transaction(conn):
+        with fs_safe.deferred_unlink([target]), db.transaction(conn):
             db.record_deleted_copy(conn, record.id, sha256)
-            target.unlink()
             suppressed_additional = db.suppress_deleted_content(conn)
-    except (OSError, sqlite3.Error) as exc:
-        raise RemoveError(f"Removal failed: {exc}") from exc
+    except fs_safe.PendingDeletionError as exc:
+        raise RemoveError(f"Index updated, but the file was not fully removed; delete it manually: {exc}") from exc
+    except (OSError, RuntimeError, sqlite3.Error) as exc:
+        raise RemoveError(f"Removal failed; the file and index were left unchanged: {exc}") from exc
 
     return RemovePlan(
         record_id=record.id,

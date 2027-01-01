@@ -375,9 +375,18 @@ def cmd_content_plan(args: argparse.Namespace, config: common.VaultConfigInput, 
     """Handle `content-plan`."""
     try:
         routes = content_plan.load_routes(args.routes)
-        review = json.loads(args.report.read_text(encoding="utf-8"))
+        review = fs_safe.read_json_no_symlink(args.report, private_label="Review report")
+        if not isinstance(review, dict):
+            raise content_plan.ContentPlanError("Review report must be a JSON object")
         changes = content_plan.plan_review(review, routes, common.get_vault_root(config), args.recognition)
-    except (content_plan.ContentPlanError, OSError, json.JSONDecodeError, KeyError) as exc:
+    except (
+        content_plan.ContentPlanError,
+        OSError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+        fs_safe.UnsafePathError,
+        KeyError,
+    ) as exc:
         print(f"Content plan failed: {exc}", file=sys.stderr)
         return 1
     for current, planned in changes:

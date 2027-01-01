@@ -318,15 +318,16 @@ def apply_review(conn: sqlite3.Connection, config: common.VaultConfigInput, repo
     records = _index_records(conn)
     removals = _verified_removals(root, payload, records)
     try:
-        with db.transaction(conn):
-            for path, rel, sha256 in removals:
+        with fs_safe.deferred_unlink([path for path, _, _ in removals]), db.transaction(conn):
+            for _, rel, sha256 in removals:
                 record = records.get(rel)
                 if record is not None:
                     db.record_deleted_copy(conn, record.id, sha256)
-                path.unlink()
             db.suppress_deleted_content(conn)
-    except (OSError, sqlite3.Error) as exc:
+    except fs_safe.PendingDeletionError as exc:
         raise DuplicateError(
-            f"Deletion stopped: {exc}. Run `reconcile-missing` for any folder that lost files."
+            f"Index updated, but some files were not fully removed; delete them manually: {exc}"
         ) from exc
+    except (OSError, RuntimeError, sqlite3.Error) as exc:
+        raise DuplicateError(f"Deletion failed; files and index were left unchanged: {exc}") from exc
     return len(removals)

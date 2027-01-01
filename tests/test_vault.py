@@ -17,6 +17,7 @@ import csv
 import hashlib
 import json
 import os
+import sqlite3
 import tempfile
 import unicodedata
 import unittest
@@ -385,6 +386,19 @@ class RemoveTests(unittest.TestCase):
         with self.assertRaises(remove_mod.RemoveError):
             remove_mod.remove_file(self.conn, self.config, "Finance/receipt.pdf", execute=True)
         self.assertTrue(self.vault_file.exists())
+
+    def test_failed_index_commit_restores_file(self) -> None:
+        """A database failure after staging leaves the vault copy and index unchanged."""
+        with (
+            patch.object(remove_mod.db, "suppress_deleted_content", side_effect=sqlite3.OperationalError("disk I/O")),
+            self.assertRaisesRegex(remove_mod.RemoveError, "left unchanged"),
+        ):
+            remove_mod.remove_file(self.conn, self.config, "Finance/receipt.pdf", execute=True)
+        self.assertEqual(self.vault_file.read_bytes(), b"receipt bytes")
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["receipt.pdf"])
+        row = self.conn.execute("SELECT status FROM files WHERE id = ?", (self.record_id,)).fetchone()
+        self.assertEqual(row[0], "applied")
+        self.assertIsNone(self.conn.execute("SELECT 1 FROM suppressed_content").fetchone())
 
     def test_refuses_traversal_meta_and_unindexed(self) -> None:
         (self.vault / "_META").mkdir()

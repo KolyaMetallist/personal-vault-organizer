@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import sqlite3
 import tempfile
@@ -45,6 +47,7 @@ class ContentPlanTests(unittest.TestCase):
         recognition.write_text(json.dumps({"items": [
             {"path": "med/inbox/scan.pdf", "dial": {"doc_date": "2023-05-14"}},
         ]}), encoding="utf-8")
+        recognition.chmod(0o600)
         changes = content_plan.plan_review(review, routes, self.vault, recognition)
         self.assertEqual(changes, [
             ("med/inbox/scan.pdf", "med/labs/2023-05-14_Blood_Test_2.pdf"),
@@ -82,6 +85,46 @@ class ContentPlanTests(unittest.TestCase):
             content_plan.plan_review(review, routes, self.vault)
         with self.assertRaises(content_plan.ContentPlanError):
             self._routes("routes:\n  - folder: med/labs\n")
+        for folder in ("../outside", "med/../../outside", "_META", "med/.hidden"):
+            with self.subTest(folder=folder), self.assertRaises(content_plan.ContentPlanError):
+                self._routes(f"routes:\n  - name: 'x'\n    folder: '{folder}'\n")
+
+    def test_recognition_report_must_be_private_regular_file(self) -> None:
+        """Recognition hints are read only from a private file without symlinks."""
+        routes = self._routes("renames: {}\n")
+        review = {"entries": [{"current_path": "med/a.pdf", "date_prefix": None}]}
+        real = self.base / "real.json"
+        real.write_text(json.dumps({"items": []}), encoding="utf-8")
+        real.chmod(0o644)
+        with self.assertRaisesRegex(content_plan.ContentPlanError, "0600"):
+            content_plan.plan_review(review, routes, self.vault, real)
+        real.chmod(0o600)
+        link = self.base / "link.json"
+        link.symlink_to(real)
+        with self.assertRaises(content_plan.ContentPlanError):
+            content_plan.plan_review(review, routes, self.vault, link)
+        linked_dir = self.base / "linked"
+        linked_dir.symlink_to(self.base, target_is_directory=True)
+        with self.assertRaises(content_plan.ContentPlanError):
+            content_plan.plan_review(review, routes, self.vault, linked_dir / "real.json")
+
+    def test_content_plan_cli_rejects_non_private_or_symlinked_review(self) -> None:
+        """`content-plan` refuses review reports that are not private regular files."""
+        self._routes("renames: {}\n")
+        report = self.base / "review.json"
+        report.write_text(json.dumps({"entries": []}), encoding="utf-8")
+        link = self.base / "review-link.json"
+        link.symlink_to(report)
+        cfg = {"vault_root": str(self.vault)}
+        for path, mode in ((report, 0o644), (link, 0o600)):
+            report.chmod(mode)
+            args = cli._build_parser().parse_args(
+                ["content-plan", "--report", str(path), "--routes", str(self.routes_path)]
+            )
+            errors = io.StringIO()
+            with self.subTest(path=path.name, mode=oct(mode)), contextlib.redirect_stderr(errors):
+                self.assertEqual(cli.cmd_content_plan(args, cfg, sqlite3.connect(":memory:")), 1)
+                self.assertIn("Content plan failed", errors.getvalue())
 
     def _indexed_review(self) -> tuple[sqlite3.Connection, dict[str, str], Path]:
         """Create a private review of one indexed, synthetic vault copy."""

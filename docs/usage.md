@@ -196,6 +196,9 @@ The typical cycle is review → plan → dry-run → execute:
   `document_date` from a declarative routes file instead of a one-off script. See
   [`config/routes.example.yaml`](../config/routes.example.yaml); keep personal route
   files in the git-ignored `config/routes/`. You can also edit the report by hand.
+  Route folders must be vault-relative without `..` or hidden/`_`-prefixed
+  segments. The review report and the optional `--recognition` report must be
+  `0600` files in a directory path without symlinks.
 - **`content-apply`** can move a file to another folder (for example out of
   quarantine). New files from the same source folder then follow that decision
   when all applied standalone files from that folder share the destination.
@@ -321,7 +324,10 @@ resized `_Large` copies). `duplicates` reviews the vault itself:
   removed.
 - `--execute` re-hashes every listed path, refuses changed content, deletes the
   `remove` paths and records the same content tombstones as `reconcile-missing`,
-  so later scans do not bring the copies back. There is no undo.
+  so later scans do not bring the copies back. Files are first renamed to hidden
+  `.<name>.pending-delete-*` siblings and deleted only after the index commits;
+  if the index update fails they are restored. If the final delete fails, the
+  error lists the hidden files to remove by hand. There is no undo.
 
 ## Retire migrated sources
 

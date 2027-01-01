@@ -404,3 +404,54 @@ def exclusive_move(source: Path, destination: Path) -> None:
     if result != 0:
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error), str(destination))
+
+
+class PendingDeletionError(OSError):
+    """Files were hidden and the change committed, but their final unlink failed."""
+
+    def __init__(self, leftovers: list[Path], errors: list[OSError]) -> None:
+        self.leftovers = leftovers
+        details = "; ".join(str(error) for error in errors)
+        super().__init__(f"Could not delete hidden file(s) {', '.join(map(str, leftovers))}: {details}")
+
+
+@contextmanager
+def deferred_unlink(paths: list[Path]) -> Iterator[None]:
+    """Hide files during a block, delete them after success, and restore them on failure.
+
+    Each file is exclusively renamed to a hidden sibling first, so a failure
+    in the block (for example, a database commit) can put it back.
+
+    Args:
+        paths: Regular files to delete; each must be on the same filesystem as its directory.
+
+    Yields:
+        Nothing; run the commit step inside the block.
+
+    Raises:
+        PendingDeletionError: If the block succeeded but a hidden file could not be unlinked.
+    """
+    staged: list[tuple[Path, Path]] = []
+    try:
+        for path in paths:
+            hidden = path.with_name(f".{path.name}.pending-delete-{secrets.token_hex(8)}")
+            exclusive_move(path, hidden)
+            staged.append((path, hidden))
+        yield
+    except BaseException as exc:
+        for original, hidden in reversed(staged):
+            try:
+                exclusive_move(hidden, original)
+            except (OSError, RuntimeError) as restore_exc:
+                exc.add_note(f"Could not restore {original} from {hidden}: {restore_exc}")
+        raise
+    leftovers: list[Path] = []
+    errors: list[OSError] = []
+    for _, hidden in staged:
+        try:
+            hidden.unlink()
+        except OSError as unlink_exc:
+            leftovers.append(hidden)
+            errors.append(unlink_exc)
+    if leftovers:
+        raise PendingDeletionError(leftovers, errors)

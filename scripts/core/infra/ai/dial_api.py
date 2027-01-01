@@ -8,6 +8,7 @@ provider (`ai_api:`).
 from __future__ import annotations
 
 import json
+from collections import Counter
 
 from pydantic import ValidationError
 
@@ -80,7 +81,8 @@ def classify_needs_llm_batch(items: list[dict], config: common.VaultConfigInput,
     Returns:
         One dict per successfully validated response item, each with `id`,
         `suggested_target_rel_path`, `suggested_category`, `confidence`, and
-        `rationale`. Malformed individual items are skipped.
+        `rationale`. Malformed items, IDs not in `items`, and IDs returned
+        more than once are skipped.
 
     Raises:
         DialApiError: If credentials/endpoint are missing, the request fails, or
@@ -106,11 +108,14 @@ def classify_needs_llm_batch(items: list[dict], config: common.VaultConfigInput,
     if not isinstance(suggestions, list):
         raise DialApiError("DIAL API response did not contain a top-level JSON array.")
 
-    results: list[dict] = []
+    requested_ids = {item["id"] for item in items}
+    validated_items: list[dict] = []
     for suggestion in suggestions:
         try:
             validated = ClassificationSuggestion.model_validate(suggestion)
         except ValidationError:
             continue
-        results.append(validated.model_dump())
-    return results
+        validated_items.append(validated.model_dump())
+    id_counts = Counter(item["id"] for item in validated_items)
+    # Drop unknown or repeated IDs so a suggestion cannot be attached to the wrong record.
+    return [item for item in validated_items if item["id"] in requested_ids and id_counts[item["id"]] == 1]

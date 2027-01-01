@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts.core import db, vault_duplicates
 
@@ -57,6 +59,21 @@ class VaultDuplicatesTests(unittest.TestCase):
         statuses = {r.target_file_name: r.status for r in db.iter_all(self.conn)}
         self.assertEqual(statuses["scan.pdf"], "suppressed")
         self.assertEqual(statuses["2024-01-01_Doc.pdf"], "applied")
+
+    def test_failed_index_commit_restores_all_files(self) -> None:
+        """Files staged for deletion are restored when the index transaction fails."""
+        self._place("A/2024-01-01_Doc.pdf", b"same")
+        self._place("99_QUARANTINE/scan.pdf", b"same")
+        self._place("B/copy.pdf", b"same")
+        vault_duplicates.create_review(self.conn, self.config, self.report)
+        with (
+            patch.object(vault_duplicates.db, "suppress_deleted_content", side_effect=sqlite3.OperationalError("x")),
+            self.assertRaisesRegex(vault_duplicates.DuplicateError, "left unchanged"),
+        ):
+            vault_duplicates.apply_review(self.conn, self.config, self.report)
+        remaining = sorted(str(p.relative_to(self.vault)) for p in self.vault.rglob("*") if p.is_file())
+        self.assertEqual(remaining, ["99_QUARANTINE/scan.pdf", "A/2024-01-01_Doc.pdf", "B/copy.pdf"])
+        self.assertEqual({r.status for r in db.iter_all(self.conn)}, {"applied"})
 
     def test_signed_copy_is_kept_and_directory_units_are_skipped(self) -> None:
         self._place("A/plain.pdf", b"same")

@@ -108,7 +108,13 @@ def _recognized_dates(recognition_path: Path | None) -> dict[str, str]:
     """Read validated `doc_date` hints from an optional recognition report."""
     if recognition_path is None:
         return {}
-    items = json.loads(recognition_path.read_text(encoding="utf-8")).get("items", [])
+    try:
+        report = fs_safe.read_json_no_symlink(recognition_path, private_label="Recognition report")
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, fs_safe.UnsafePathError) as exc:
+        raise ContentPlanError(f"Cannot read recognition report: {exc}") from exc
+    items = report.get("items", []) if isinstance(report, dict) else None
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise ContentPlanError("Recognition report has an invalid `items` list")
     found: dict[str, str] = {}
     for item in items:
         value = _valid_date((item.get("dial") or {}).get("doc_date"))
