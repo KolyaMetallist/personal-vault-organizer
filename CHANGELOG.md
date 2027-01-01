@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Refreshed all four canonical agent definitions under `.agents/agents/` (plus `.claude/agents/` and `.github/agents/` adapter descriptions) and updated `vault-scan`, `vault-apply`, and `vault-sync` skills to reflect current protections, `ClassificationSuggestion`, `folder_aliases`/`learned` routes, README marker safety, `--json` output, and optional `safety-reviewer` pre-flight audits.
 
 ### Fixed
+- Validate recognition options, classification rules, and media filters before use, and report malformed configuration at the CLI.
+- Verify recognized and retried files against the current vault index and review manifest; AI retries also recheck `never_send_to_llm`.
+- Keep passport-review errors visible without applying those entries or moving them as part of a folder rename.
 - Removed cross-module accesses to private `ai_provider` symbols from `dial_api` and `dial_usage`.
 - Added `.ruff_cache/` to `.gitignore`.
 

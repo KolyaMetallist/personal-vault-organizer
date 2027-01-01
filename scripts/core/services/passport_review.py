@@ -361,6 +361,7 @@ def _build_folder_entries(
             year
             for entry in entries
             if Path(entry["current_path"]).parent == Path(relative_parent)
+            and entry["error"] is None
             for page in entry["pages"]
             if page.get("kind") == "identity_page"
             for year in page.get("issueYears", [])
@@ -482,29 +483,39 @@ def create_review(
     )
 
 
-def _load_report(report_path: Path) -> tuple[dict[str, Any], bool]:
-    """Read and validate a private passport/content review manifest."""
+def load_review_report(report_path: Path) -> PassportReportModel:
+    """Read and validate a private passport/content review manifest.
+
+    Args:
+        report_path: Existing review report to read.
+
+    Returns:
+        Validated, unapplied report including extra review fields.
+
+    Raises:
+        PassportReviewError: If the report is invalid, not private, or already applied.
+    """
     try:
         fs_safe.require_private_file(report_path, label="Review report")
     except fs_safe.UnsafePathError as exc:
         raise PassportReviewError(str(exc)) from exc
     try:
         raw = json.loads(report_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise PassportReviewError(f"Cannot read review report: {exc}") from exc
     if not isinstance(raw, dict) or raw.get("version") != 1:
         raise PassportReviewError("Unsupported passport review report format")
-    if raw.get("applied") is True:
-        raise PassportReviewError("This review report has already been applied")
     if not isinstance(raw.get("entries"), list) or not raw["entries"]:
         raise PassportReviewError("Review report contains no file entries")
     if not isinstance(raw.get("folders"), list) or not raw["folders"]:
         raise PassportReviewError("Review report contains no folder entries")
     try:
-        model = PassportReportModel.model_validate(raw)
+        report = PassportReportModel.model_validate(raw)
     except ValidationError as exc:
         raise PassportReviewError(f"Invalid review report: {exc}") from exc
-    return raw, model.content_review
+    if report.applied:
+        raise PassportReviewError("This review report has already been applied")
+    return report
 
 
 def _validate_folders(report: dict[str, Any], root: Path, scope: Path) -> dict[Path, Path]:
@@ -516,7 +527,8 @@ def _validate_folders(report: dict[str, Any], root: Path, scope: Path) -> dict[P
         if not isinstance(folder, dict):
             raise PassportReviewError("Malformed folder entry in review report")
         current_rel = _relative_path(folder.get("current_path"), "folder entry")
-        new_name = _name_component(folder.get("suggested_folder_name"), "folder entry")
+        suggestion = folder["suggested_folder_name"]
+        new_name = current_rel.name if suggestion is None else _name_component(suggestion, "folder entry")
         if current_rel != scope and scope not in current_rel.parents:
             raise PassportReviewError(f"Folder falls outside report scope: {current_rel}")
         current_path = _checked_path(root, current_rel)
@@ -590,16 +602,6 @@ def _build_file_plans(
 
     for entry in report["entries"]:
         current_rel = _relative_path(entry.get("current_path"), "file entry")
-        suggested_name = entry.get("suggested_file_name")
-        if suggested_name is not None:
-            suggested_name = _name_component(suggested_name, "file entry")
-            if suggested_name.casefold() == "readme.md":
-                raise PassportReviewError("README.md is reserved for generated documentation")
-        file_id = entry["record_id"]
-        digest = entry["sha256"]
-        if file_id in record_ids:
-            raise PassportReviewError(f"Invalid or duplicate database record id for {current_rel}")
-        record_ids.add(file_id)
         if current_rel in listed_paths:
             raise PassportReviewError(f"Duplicate file path in report: {current_rel}")
         listed_paths.add(current_rel)
@@ -610,6 +612,25 @@ def _build_file_plans(
         if len(matching_roots) != 1:
             raise PassportReviewError(f"File is not covered by exactly one folder entry: {current_rel}")
         folder_rel = matching_roots[0]
+        if entry.get("error") is not None:
+            if (
+                folder_roots[folder_rel] != folder_rel
+                or entry.get("suggested_file_name") is not None
+                or entry.get("suggested_folder") is not None
+            ):
+                raise PassportReviewError(f"Cannot move or rename a file with a review error: {current_rel}")
+            continue
+
+        suggested_name = entry.get("suggested_file_name")
+        if suggested_name is not None:
+            suggested_name = _name_component(suggested_name, "file entry")
+            if suggested_name.casefold() == "readme.md":
+                raise PassportReviewError("README.md is reserved for generated documentation")
+        file_id = entry["record_id"]
+        digest = entry["sha256"]
+        if file_id in record_ids:
+            raise PassportReviewError(f"Invalid or duplicate database record id for {current_rel}")
+        record_ids.add(file_id)
         source = _checked_path(root, current_rel)
         if not source.is_file():
             raise PassportReviewError(f"File no longer exists: {current_rel}")
@@ -718,6 +739,7 @@ def _verify_scope_unchanged(
     content_review: bool,
 ) -> None:
     """Confirm no unreviewed files, symlinks, or colliding targets exist in scope."""
+    skipped_paths = listed_paths - source_paths
     for record in db.iter_all(conn, status=FileStatus.APPLIED.value):
         if not record.target_rel_path or not record.target_file_name:
             continue
@@ -729,6 +751,7 @@ def _verify_scope_unchanged(
                 for folder_rel, new_rel in folder_roots.items()
             )
             and record.id not in record_ids
+            and indexed_rel not in skipped_paths
         ):
             raise PassportReviewError(f"Vault index contains an unreviewed file: {indexed_rel}")
 
@@ -778,6 +801,7 @@ def _execute_passport_moves(
     report["applied"] = True
     for folder in report["folders"]:
         folder["applied_path"] = str(folder_roots[Path(folder["current_path"])])
+    report["entries"] = [entry for entry in report["entries"] if entry.get("error") is None]
     for entry, plan in zip(report["entries"], file_plans, strict=True):
         entry["applied_path"] = str(plan["new_rel"])
     try:
@@ -906,7 +930,9 @@ def apply_review(
     Raises:
         PassportReviewError: If validation or execution fails.
     """
-    report, content_review = _load_report(report_path)
+    model = load_review_report(report_path)
+    report = model.model_dump(exclude_unset=True)
+    content_review = model.content_review
     root = common.get_vault_root(config)
     scope = _relative_path(report.get("folder"), "report folder")
     folder_roots = _validate_folders(report, root, scope)

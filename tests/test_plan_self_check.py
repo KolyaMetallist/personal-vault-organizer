@@ -291,6 +291,50 @@ class PlanSelfCheckTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             VaultConfig(vault_root="/tmp/vault", sync_targets={"backup": {"kind": "unknown"}})
 
+    def test_cli_rejects_invalid_recognition_settings(self) -> None:
+        """Malformed recognition overrides fail before a vault command is run."""
+        for options in ({"workers": "many"}, {"agent_review_below": 1.2}):
+            with self.subTest(options=options):
+                errors = io.StringIO()
+                config = {"vault_root": "/example/vault", "recognition": options}
+                with (
+                    patch.object(common, "load_config", return_value=config),
+                    patch.object(db, "connect") as connect,
+                    contextlib.redirect_stderr(errors),
+                ):
+                    self.assertEqual(cli.main(["plan"]), 1)
+                connect.assert_not_called()
+                self.assertIn("Invalid config.local.yaml", errors.getvalue())
+                self.assertIn(f"recognition.{next(iter(options))}", errors.getvalue())
+
+    def test_plan_rejects_malformed_rules_and_media_filter(self) -> None:
+        """Invalid YAML shapes surface as CLI config errors before planning."""
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config_dir = root / "config"
+            config_dir.mkdir()
+            common.dump_yaml({"vault_root": str(root / "vault")}, config_dir / "config.local.yaml")
+            for rules, media, expected in (
+                ('categories: "bad"\n', "{}", "Invalid rules.yaml"),
+                ("categories: [{patterns: [123]}]\n", "{}", "Invalid rules.yaml"),
+                ('never_send_to_llm: ["["]\n', "{}", "Invalid rules.yaml"),
+                ("false\n", "{}", "Invalid rules.yaml"),
+                ("categories: []\n", "regular_media_extensions: jpg\n", "Invalid media_filter.yaml"),
+                ("categories: []\n", "keep_exceptions: {path_patterns: [42]}\n", "Invalid media_filter.yaml"),
+            ):
+                with self.subTest(rules=rules, media=media):
+                    (config_dir / "rules.yaml").write_text(rules)
+                    (config_dir / "media_filter.yaml").write_text(media)
+                    errors = io.StringIO()
+                    with (
+                        patch.object(common, "get_repo_root", return_value=root),
+                        patch.object(plan, "build_plan") as build,
+                        contextlib.redirect_stderr(errors),
+                    ):
+                        self.assertEqual(cli.main(["plan"]), 1)
+                    build.assert_not_called()
+                    self.assertIn(expected, errors.getvalue())
+
     def test_status_and_plan_json_output_and_warnings(self) -> None:
         """Verify `--json` emits clean JSON and service warnings are returned, not printed."""
         with TemporaryDirectory() as tmp_dir:

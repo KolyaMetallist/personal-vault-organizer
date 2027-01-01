@@ -182,7 +182,9 @@ The typical cycle is review → plan → dry-run → execute:
   vision when configured. Use `--ai` / `--no-ai` to override the AI setting.
 - **`content-review --report <review.json> --retry-ai`** re-sends only items of
   `<review>-recognition.json` whose AI call failed (for example on HTTP 429),
-  one at a time; no new review is created.
+  one at a time. Keep the original private review report: retry checks it
+  against the current vault index and refuses stale files or files now blocked
+  by `never_send_to_llm`. No new review is created.
 - **`content-plan`** fills `suggested_folder`, `suggested_file_name` and
   `document_date` from a declarative routes file instead of a one-off script. See
   [`config/routes.example.yaml`](../config/routes.example.yaml); keep personal route
@@ -217,6 +219,8 @@ the full procedure.
 - Apply checks report privacy, hashes, paths and index records, writes a private
   `-applied.json` mapping, and regenerates README files, the catalog and
   `reports/plan/migration_plan.csv`. If regeneration fails, run `./bin/vault docs`.
+- Apply leaves entries with review errors untouched. It refuses a folder rename
+  if that rename would also move a skipped file.
 
 See the [passport-review skill](../.agents/skills/vault-passport-review/SKILL.md).
 

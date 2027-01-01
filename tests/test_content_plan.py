@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts.core import cli, common, content_plan, recognize
+from scripts.core import cli, common, content_plan, db, passport_review, recognize
+from scripts.core.infra import fs_safe
 
 
 class ContentPlanTests(unittest.TestCase):
@@ -81,29 +83,92 @@ class ContentPlanTests(unittest.TestCase):
         with self.assertRaises(content_plan.ContentPlanError):
             self._routes("routes:\n  - folder: med/labs\n")
 
+    def _indexed_review(self) -> tuple[sqlite3.Connection, dict[str, str], Path]:
+        """Create a private review of one indexed, synthetic vault copy."""
+        path = self.vault / "med" / "a.pdf"
+        path.write_bytes(b"a")
+        conn = db.connect(self.base / "index.db")
+        self.addCleanup(conn.close)
+        db.upsert_file_record(conn, db.FileRecord(
+            source_id="test",
+            source_path="/example/a.pdf",
+            file_name="a.pdf",
+            ext="pdf",
+            size_bytes=1,
+            sha256=common.sha256_file(path),
+            target_rel_path="med",
+            target_file_name="a.pdf",
+            status="applied",
+        ))
+        cfg = {"vault_root": str(self.vault)}
+        report = self.base / "review.json"
+        passport_review.create_review(conn, cfg, "med", report, content_review=True)
+        return conn, cfg, report
+
     def test_retry_replaces_only_failed_items(self) -> None:
         """Only items with `dial_error` are sent again, one worker at a time."""
-        (self.vault / "med" / "a.pdf").write_bytes(b"a")
-        payload = {"items": [{"path": "med/a.pdf", "dial_error": "429"}, {"path": "med/b.pdf", "dial": {}}]}
-        with patch.object(recognize, "recognize_files", return_value=[{"path": "med/a.pdf", "dial": {}}]) as call:
-            self.assertEqual(recognize.retry_failed(self.vault, payload, {}), (1, 0))
+        conn, config, report = self._indexed_review()
+        untouched = {"path": "med/b.pdf", "dial": {}}
+        payload = {"items": [{"path": "med/a.pdf", "dial_error": "429"}, untouched]}
+        with (
+            patch.object(common, "load_rules", return_value={}),
+            patch.object(recognize, "recognize_files", return_value=[{"path": "med/a.pdf", "dial": {}}]) as call,
+        ):
+            self.assertEqual(recognize.retry_failed(conn, config, report, payload), (1, 0))
+        self.assertEqual(call.call_args.args[1], [(self.vault.resolve() / "med/a.pdf", True)])
         self.assertEqual(call.call_args.args[2]["recognition"]["workers"], 1)
         self.assertEqual(payload["items"][0], {"path": "med/a.pdf", "dial": {}})
+        self.assertIs(payload["items"][1], untouched)
+
+    def test_retry_rechecks_current_index_and_rules(self) -> None:
+        """Retry stops before recognition after a new policy blocks the file."""
+        conn, config, report = self._indexed_review()
+        payload = {"items": [{"path": "med/a.pdf", "dial_error": "429"}]}
+        record_id = next(db.iter_all(conn)).id
+        for flag, rules in (
+            ("never_send_to_llm", {}),
+            ("normal", {"never_send_to_llm": [r"^/example/"]}),
+            ("normal", {"never_send_to_llm": [r"^med/"]}),
+            ("normal", {"categories": [{"security_flag": "never_send_to_llm", "patterns": [r"^/example/"]}]}),
+        ):
+            with self.subTest(flag=flag, rules=rules):
+                db.update_fields(conn, record_id, security_flag=flag)
+                with (
+                    patch.object(common, "load_rules", return_value=rules),
+                    patch.object(recognize, "recognize_files") as call,
+                    self.assertRaisesRegex(recognize.RecognitionError, "blocked by never_send_to_llm"),
+                ):
+                    recognize.retry_failed(conn, config, report, payload)
+                call.assert_not_called()
+                self.assertEqual(payload["items"][0]["dial_error"], "429")
+
+    def test_retry_refuses_items_not_in_original_review(self) -> None:
+        """A failed item must be present in the original content review."""
+        conn, config, report = self._indexed_review()
+        payload = {"items": [{"path": "med/other.pdf", "dial_error": "429"}]}
+        with (
+            patch.object(recognize, "recognize_files") as call,
+            self.assertRaisesRegex(recognize.RecognitionError, "missing from the content review"),
+        ):
+            recognize.retry_failed(conn, config, report, payload)
+        call.assert_not_called()
 
     def test_content_review_retry_dial_rewrites_sibling_recognition_report(self) -> None:
         """`content-review --retry-dial` updates `<report-stem>-recognition.json` without a new review."""
-        (self.vault / "med" / "a.pdf").write_bytes(b"a")
-        report = self.base / "review.json"
+        conn, config, report = self._indexed_review()
+        before = report.read_bytes()
         recognition = self.base / "review-recognition.json"
-        recognition.write_text(json.dumps({"items": [{"path": "med/a.pdf", "dial_error": "429"}]}), encoding="utf-8")
+        fs_safe.write_new_private_json(recognition, {"items": [{"path": "med/a.pdf", "dial_error": "429"}]})
         args = argparse.Namespace(command="content-review", report=str(report), folder=None, recognize=False,
                                   retry_dial=True)
         fixed = [{"path": "med/a.pdf", "dial": {"doc_date": "2024-01-01"}}]
-        with patch.object(common, "get_vault_root", return_value=self.vault), \
-                patch.object(recognize, "recognize_files", return_value=fixed):
-            self.assertEqual(cli.cmd_passport_review(args, {}, None), 0)
+        with (
+            patch.object(common, "load_rules", return_value={}),
+            patch.object(recognize, "recognize_files", return_value=fixed),
+        ):
+            self.assertEqual(cli.cmd_passport_review(args, config, conn), 0)
         self.assertEqual(json.loads(recognition.read_text(encoding="utf-8"))["items"], fixed)
-        self.assertFalse(report.exists())
+        self.assertEqual(report.read_bytes(), before)
 
 
 if __name__ == "__main__":

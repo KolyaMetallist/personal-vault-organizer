@@ -10,7 +10,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from scripts.core.infra import common, db
+from scripts.core.infra import common, db, fs_safe
 from scripts.core.infra.ai import dial_usage
 from scripts.core.services import (
     apply as apply_mod,
@@ -252,15 +252,19 @@ def cmd_docs(_args: argparse.Namespace, config: common.VaultConfigInput, conn: s
     return 0
 
 
-def _retry_content_dial(report_path: Path, config: common.VaultConfigInput) -> int:
+def _retry_content_dial(conn: sqlite3.Connection, config: common.VaultConfigInput, report_path: Path) -> int:
     """Retry failed AI calls in `<report-stem>-recognition.json` and rewrite it privately."""
     recognition_path = report_path.with_name(f"{report_path.stem}-recognition.json")
     try:
+        fs_safe.require_private_file(recognition_path, label="Recognition report")
         payload = json.loads(recognition_path.read_text(encoding="utf-8"))
-        retried, still = recognize_mod.retry_failed(common.get_vault_root(config), payload, config)
+        retried, still = recognize_mod.retry_failed(conn, config, report_path, payload)
         if retried:
             content_plan.write_private_json(recognition_path, payload)
-    except (OSError, json.JSONDecodeError, KeyError, recognize_mod.RecognitionError) as exc:
+    except (
+        OSError, UnicodeDecodeError, json.JSONDecodeError, fs_safe.UnsafePathError,
+        common.VaultConfigError, recognize_mod.RecognitionError,
+    ) as exc:
         print(f"Recognition retry failed: {exc}", file=sys.stderr)
         return 1
     print(f"Retried {retried} failed DIAL item(s); {still} still failing.")
@@ -275,7 +279,7 @@ def cmd_passport_review(args: argparse.Namespace, config: common.VaultConfigInpu
         if args.folder or args.recognize:
             print("--retry-ai works on an existing report; omit --folder and --recognize.", file=sys.stderr)
             return 2
-        return _retry_content_dial(report_path, config)
+        return _retry_content_dial(conn, config, report_path)
     if not args.folder:
         print("--folder is required.", file=sys.stderr)
         return 2
@@ -309,7 +313,7 @@ def cmd_passport_review(args: argparse.Namespace, config: common.VaultConfigInpu
                 f"needs_agent_review={needs_agent}."
             )
             print(f"Private recognition report: {out_path}")
-        except (OSError, json.JSONDecodeError, recognize_mod.RecognitionError) as exc:
+        except (OSError, common.VaultConfigError, recognize_mod.RecognitionError) as exc:
             print(f"Recognition failed: {exc}", file=sys.stderr)
             return 1
     print("All proposals require human review. No files have been renamed.")
@@ -644,10 +648,10 @@ def cmd_intake(args: argparse.Namespace, config: common.VaultConfigInput, conn: 
             print(f"intake: not a folder: {', '.join(missing)}", file=sys.stderr)
             return 1
         cfg_map = {**cfg_map, "inbox_paths": [str(p.expanduser()) for p in args.path]}
-    stat = scan_mod.scan_inbox(conn, cfg_map)
-    print(f"[inbox] seen={stat.files_seen} new={stat.files_new} updated={stat.files_updated}")
     rules = common.load_rules()
     media_filter = common.load_media_filter(config=cfg_map)
+    stat = scan_mod.scan_inbox(conn, cfg_map)
+    print(f"[inbox] seen={stat.files_seen} new={stat.files_new} updated={stat.files_updated}")
     result = plan_mod.build_plan(conn, _config_with_dial_override(cfg_map, args.dial), rules, media_filter)
     print(
         f"Re-planned: total={result.total_files} needs_llm={result.needs_llm} "

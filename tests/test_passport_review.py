@@ -142,6 +142,46 @@ class PassportReviewTests(unittest.TestCase):
         recognize.assert_called_once_with([unknown])
         self.assertEqual(counts, (2, 0, 2))
 
+    def test_apply_leaves_ocr_errors_and_unindexed_files_untouched(self) -> None:
+        """Only successful entries are renamed and included in the applied mapping."""
+        good = self.folder / "IMG_1.jpg"
+        unreadable = self.folder / "IMG_2.jpg"
+        unindexed = self.folder / "note.txt"
+        for path in (good, unreadable, unindexed):
+            path.write_bytes(path.name.encode())
+        self._record(good)
+        self._record(unreadable)
+        records = {record.file_name: record.id for record in db.iter_all(self.conn)}
+        report = self.base / "review.json"
+        result = [
+            {"path": str(good), "pages": [{"kind": "identity_page"}]},
+            {"path": str(unreadable), "error": "Could not read image"},
+        ]
+        with patch.object(passport_review, "_recognize", return_value=result):
+            self.assertEqual(passport_review.create_review(self.conn, self.config, "identity/passport", report), (3, 1, 2))
+        data = json.loads(report.read_text())
+        self.assertEqual(data["entries"][1]["error"], "Could not read image")
+        self.assertIsNone(data["entries"][2]["record_id"])
+        self.assertEqual(passport_review.apply_review(self.conn, self.config, report, execute=True), (1, 0))
+        self.assertTrue(unindexed.is_file())
+        self.assertTrue(unreadable.is_file())
+        self.assertEqual(db.get_by_id(self.conn, records[unreadable.name]).target_file_name, unreadable.name)
+        applied = json.loads((self.base / "review-applied.json").read_text())
+        self.assertEqual([entry["record_id"] for entry in applied["entries"]], [records[good.name]])
+
+    def test_apply_refuses_folder_rename_that_would_move_review_errors(self) -> None:
+        """A folder rename cannot bypass the per-file error guard."""
+        path = self.folder / "unsupported.txt"
+        path.write_bytes(b"untouched")
+        report = self.base / "review.json"
+        passport_review.create_review(self.conn, self.config, "identity/passport", report)
+        data = json.loads(report.read_text())
+        data["folders"][0]["suggested_folder_name"] = "New_name"
+        report.write_text(json.dumps(data))
+        with self.assertRaisesRegex(passport_review.PassportReviewError, "file with a review error"):
+            passport_review.apply_review(self.conn, self.config, report, execute=True)
+        self.assertEqual(path.read_bytes(), b"untouched")
+
     def test_content_review_excludes_legacy_unmarked_signed_adoc(self) -> None:
         """ADOC archives are excluded even when an older index did not flag them."""
         signed = self.folder / "signed.adoc"

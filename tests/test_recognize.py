@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from scripts.core import cli, common, db, recognize
+from scripts.core.infra import fs_safe
 
 
 class RecognizeTests(unittest.TestCase):
@@ -252,6 +253,61 @@ class RecognizeTests(unittest.TestCase):
             self.assertEqual(rec_path.stat().st_mode & 0o777, 0o600)
             data = json.loads(rec_path.read_text(encoding="utf-8"))
             self.assertEqual(len(data["items"]), 2)
+
+    def test_review_rejects_unverified_files_before_extraction(self) -> None:
+        """Only in-scope files matching the index and reviewed contents reach extraction."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root = base / "vault"
+            folder = root / "docs"
+            folder.mkdir(parents=True)
+            file = folder / "note.txt"
+            file.write_text("synthetic note")
+            link = folder / "alias.txt"
+            link.symlink_to(file)
+            digest = common.sha256_file(file)
+            conn = db.connect(base / "index.db")
+            self.addCleanup(conn.close)
+            records = {}
+            for name in (file.name, link.name):
+                records[name] = db.upsert_file_record(conn, db.FileRecord(
+                    source_id="test",
+                    source_path=f"/example/{name}",
+                    file_name=name,
+                    ext="txt",
+                    size_bytes=file.stat().st_size,
+                    sha256=digest,
+                    status="applied",
+                    target_rel_path="docs",
+                    target_file_name=name,
+                ))
+            payload = {
+                "version": 1,
+                "content_review": True,
+                "folder": "docs",
+                "folders": [{"current_path": "docs", "suggested_folder_name": "docs"}],
+            }
+            for i, (relative, record_id, sha, reason) in enumerate((
+                ("outside.txt", records[file.name], digest, "out-of-scope"),
+                ("docs/note.txt", records[link.name], digest, "Index no longer matches"),
+                ("docs/alias.txt", records[link.name], digest, "not a regular file"),
+                ("docs/note.txt", records[file.name], "invalid", "Invalid review report"),
+                ("docs/note.txt", records[file.name], digest, "File changed since review"),
+            )):
+                with self.subTest(relative=relative, reason=reason):
+                    if reason == "File changed since review":
+                        file.write_text("changed synthetic note")
+                    report = base / f"review-{i}.json"
+                    fs_safe.write_new_private_json(report, {**payload, "entries": [{
+                        "current_path": relative, "record_id": record_id, "sha256": sha, "requires_review": True,
+                    }]})
+                    with (
+                        mock.patch.object(common, "load_rules", return_value={}),
+                        mock.patch.object(recognize, "recognize_files") as extract,
+                        self.assertRaisesRegex(recognize.RecognitionError, reason),
+                    ):
+                        recognize.run_content_recognition(conn, {"vault_root": str(root)}, report)
+                    extract.assert_not_called()
 
 
 if __name__ == "__main__":

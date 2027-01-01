@@ -53,7 +53,7 @@ def validate_relative_path(
     Raises:
         UnsafePathError: If the value fails any safety check.
     """
-    if not isinstance(value, str) or not value or (reject_backslashes and "\\" in value):
+    if not isinstance(value, str) or not value or "\x00" in value or (reject_backslashes and "\\" in value):
         raise UnsafePathError(f"Invalid relative path in {label}")
     normalized = value.replace("\\", "/") if not reject_backslashes else value
     parts = normalized.split("/")

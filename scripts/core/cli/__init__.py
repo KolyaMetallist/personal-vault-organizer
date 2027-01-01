@@ -136,7 +136,7 @@ def main(argv: list[str]) -> int:
 
     try:
         return _DB_HANDLERS[args.command](args, config, conn)
-    except common.InsufficientDiskSpaceError as exc:
+    except (common.VaultConfigError, common.InsufficientDiskSpaceError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     finally:

@@ -19,7 +19,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from scripts.core.domain.schemas import MediaFilterLocalConfig, VaultConfig
+from scripts.core.domain.schemas import MediaFilterConfig, MediaFilterLocalConfig, RulesConfig, VaultConfig
 
 VaultConfigInput = VaultConfig | dict[str, Any]
 
@@ -112,8 +112,8 @@ def ensure_parent_dir(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
 
 
-def load_yaml(path: Path) -> dict:
-    """Load a YAML file as a dict.
+def load_yaml(path: Path) -> Any:
+    """Load a YAML document without validating its schema.
 
     Args:
         path: Path to a YAML file.
@@ -122,13 +122,16 @@ def load_yaml(path: Path) -> dict:
         The parsed document, or an empty dict if the file is empty.
 
     Raises:
-        VaultConfigError: If PyYAML is not installed.
+        VaultConfigError: If PyYAML is not installed or the document has invalid YAML syntax.
         FileNotFoundError: If `path` does not exist.
     """
     _require_yaml()
     with path.open("r", encoding="utf-8") as fh:
-        data = yaml.safe_load(fh)
-    return data or {}
+        try:
+            data = yaml.safe_load(fh)
+        except yaml.YAMLError as exc:
+            raise VaultConfigError(f"Invalid YAML in {path.name}: {exc}") from exc
+    return {} if data is None else data
 
 
 def dump_yaml(data: dict, path: Path) -> None:
@@ -214,7 +217,7 @@ def load_rules(repo_root: Path | None = None) -> dict:
         `never_sync_to_onedrive`).
 
     Raises:
-        VaultConfigError: If no rules file exists at the resolved path.
+        VaultConfigError: If the rules file is missing or invalid.
     """
     root = repo_root or get_repo_root()
     path = root / RULES_REL_PATH
@@ -223,7 +226,10 @@ def load_rules(repo_root: Path | None = None) -> dict:
             f"No rules found at {path}. Copy {RULES_EXAMPLE_REL_PATH} to "
             f"{RULES_REL_PATH} and customize it for your own files."
         )
-    return load_yaml(path)
+    try:
+        return RulesConfig.model_validate(load_yaml(path)).model_dump(exclude_unset=True)
+    except ValidationError as exc:
+        raise VaultConfigError(f"Invalid rules.yaml: {exc}") from exc
 
 
 def load_taxonomy(repo_root: Path | None = None) -> dict:
@@ -263,10 +269,15 @@ def load_media_filter(repo_root: Path | None = None, config: VaultConfigInput | 
         The parsed media-filter heuristics document.
 
     Raises:
-        VaultConfigError: If the local keep patterns are not a list of strings.
+        VaultConfigError: If the media-filter document or local keep patterns are invalid.
     """
     root = repo_root or get_repo_root()
-    media_filter = load_yaml(root / "config" / "media_filter.yaml")
+    try:
+        media_filter = MediaFilterConfig.model_validate(load_yaml(root / "config" / "media_filter.yaml")).model_dump(
+            exclude_unset=True
+        )
+    except ValidationError as exc:
+        raise VaultConfigError(f"Invalid media_filter.yaml: {exc}") from exc
     cfg = ensure_config_dict(config) if config is not None else {}
     raw_local = cfg.get("media_filter_local") or {}
     if not isinstance(raw_local, dict):
@@ -276,7 +287,7 @@ def load_media_filter(repo_root: Path | None = None, config: VaultConfigInput | 
             {**raw_local, "keep_path_patterns": raw_local.get("keep_path_patterns") or []}
         )
     except ValidationError as exc:
-        raise VaultConfigError("media_filter_local.keep_path_patterns must be a list of strings") from exc
+        raise VaultConfigError(f"Invalid media_filter_local.keep_path_patterns: {exc}") from exc
     if parsed_local.keep_path_patterns:
         keep_exceptions = media_filter.setdefault("keep_exceptions", {})
         keep_exceptions["path_patterns"] = [

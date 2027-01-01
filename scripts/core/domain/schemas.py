@@ -11,13 +11,34 @@ import re
 from datetime import date
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
 
 from scripts.core.domain.enums import SecurityFlag
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _CASE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _valid_regex(pattern: str) -> str:
+    """Check that a configured pattern can be used for case-insensitive matching."""
+    try:
+        re.compile(pattern, re.IGNORECASE)
+    except re.error as exc:
+        raise ValueError(f"Invalid regex: {exc}") from exc
+    return pattern
+
+
+RegexPattern = Annotated[str, AfterValidator(_valid_regex)]
 
 
 class SourceConfig(BaseModel):
@@ -162,7 +183,7 @@ class MediaFilterLocalConfig(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
-    keep_path_patterns: list[str] = Field(default_factory=list)
+    keep_path_patterns: list[RegexPattern] = Field(default_factory=list)
 
 
 class VaultConfig(BaseModel):
@@ -178,7 +199,7 @@ class VaultConfig(BaseModel):
     sync_targets: dict[str, SyncTargetConfig] = Field(default_factory=dict)
     ai_api: dict[str, Any] | None = None
     dial_api: dict[str, Any] | None = None
-    recognition: dict[str, Any] | None = None
+    recognition: RecognitionConfig | None = None
 
     @field_validator("sync_targets", mode="before")
     @classmethod
@@ -208,11 +229,11 @@ class RuleCategory(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     id: str = ""
-    patterns: list[str] = Field(default_factory=list)
+    patterns: list[RegexPattern] = Field(default_factory=list)
     target_rel_path: str | None = None
     media_class: str | None = None
     security_flag: SecurityFlag | None = None
-    override_learned_route: bool = False
+    override_learned_route: StrictBool = False
 
 
 class RulesConfig(BaseModel):
@@ -221,8 +242,8 @@ class RulesConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     categories: list[RuleCategory] = Field(default_factory=list)
-    never_send_to_llm: list[str] = Field(default_factory=list)
-    never_sync_to_onedrive: list[str] = Field(default_factory=list)
+    never_send_to_llm: list[RegexPattern] = Field(default_factory=list)
+    never_sync_to_onedrive: list[RegexPattern] = Field(default_factory=list)
 
 
 class KeepExceptions(BaseModel):
@@ -230,8 +251,8 @@ class KeepExceptions(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
-    path_patterns: list[str] = Field(default_factory=list)
-    filename_patterns: list[str] = Field(default_factory=list)
+    path_patterns: list[RegexPattern] = Field(default_factory=list)
+    filename_patterns: list[RegexPattern] = Field(default_factory=list)
 
 
 class MediaFilterConfig(BaseModel):
@@ -240,11 +261,11 @@ class MediaFilterConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     system_junk_filenames: list[str] = Field(default_factory=list)
-    system_junk_filename_patterns: list[str] = Field(default_factory=list)
-    system_junk_path_patterns: list[str] = Field(default_factory=list)
+    system_junk_filename_patterns: list[RegexPattern] = Field(default_factory=list)
+    system_junk_path_patterns: list[RegexPattern] = Field(default_factory=list)
     document_extensions: list[str] = Field(default_factory=list)
     regular_media_extensions: list[str] = Field(default_factory=list)
-    regular_media_filename_patterns: list[str] = Field(default_factory=list)
+    regular_media_filename_patterns: list[RegexPattern] = Field(default_factory=list)
     regular_media_source_dirs: list[str] = Field(default_factory=list)
     keep_exceptions: KeepExceptions = Field(default_factory=KeepExceptions)
 
@@ -326,7 +347,7 @@ class PassportFolderEntry(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     current_path: str
-    suggested_folder_name: str
+    suggested_folder_name: str | None
 
 
 class PassportFileEntry(BaseModel):
@@ -335,21 +356,20 @@ class PassportFileEntry(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     current_path: str
-    record_id: int
+    record_id: StrictInt | None
     sha256: str
     suggested_file_name: str | None = None
     suggested_folder: str | None = None
     document_date: str | None = None
-    error: None = None
+    error: str | None = Field(default=None, min_length=1)
     requires_review: Literal[True]
 
-    @field_validator("record_id", mode="before")
-    @classmethod
-    def _strict_int(cls, value: object) -> int:
-        """Reject booleans passed where an integer database id is expected."""
-        if type(value) is not int:
-            raise ValueError("Invalid database record id")
-        return value
+    @model_validator(mode="after")
+    def _require_record_for_valid_entry(self) -> PassportFileEntry:
+        """Allow missing record IDs only on entries that report an error."""
+        if self.record_id is None and self.error is None:
+            raise ValueError("A file entry without an error requires a database record id")
+        return self
 
     @field_validator("sha256")
     @classmethod

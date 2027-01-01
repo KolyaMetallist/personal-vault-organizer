@@ -16,9 +16,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from scripts.core.domain.enums import SecurityFlag
+from scripts.core.domain.enums import FileStatus, SecurityFlag
+from scripts.core.domain.schemas import PassportFileEntry, RecognitionConfig
 from scripts.core.infra import common, db, fs_safe
 from scripts.core.infra.ai import ai_provider, dial_api
+from scripts.core.services import passport_review
 
 _VISION_HELPER = Path(__file__).resolve().parent.parent / "vision_ocr.swift"
 _IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".heic", ".heif", ".webp", ".bmp", ".gif"}
@@ -32,21 +34,14 @@ _MAX_IMAGE_SIDE = 1600
 _MAX_PAYLOAD_BYTES = 3_500_000
 _DHASH_DUP_DISTANCE = 2
 _RETRY_DELAYS = (3, 8, 20, 45)
-_DEFAULTS = {
-    "tesseract_langs": "eng+rus+ukr+bul+ron+deu+fra",
-    "workers": 2,
-    "agent_review_below": 0.75,
-    "dial_context": "",
-    "timeout_seconds": 120,
-    "use_rapidocr": False,
-}
+_DEFAULTS = RecognitionConfig().model_dump()
 _RAPIDOCR_LOCK = threading.Lock()
 _RAPIDOCR_ENGINE: Any = None
 _RAPIDOCR_FAILED = False
 
 
 class RecognitionError(Exception):
-    """Raised when the AI provider cannot be configured or returns an unusable response."""
+    """Raised when a review input or AI provider cannot be used safely."""
 
 
 def _best_effort(fn: Callable[[], Any], default: Any) -> Any:
@@ -851,6 +846,69 @@ def recognize_files(
     return results
 
 
+def _content_review_entries(report_path: Path) -> dict[str, PassportFileEntry]:
+    """Load a private, unapplied content review with unique, in-scope file paths."""
+    try:
+        report = passport_review.load_review_report(report_path)
+        if not report.content_review:
+            raise RecognitionError("Recognition requires a content-review manifest.")
+        scope = fs_safe.validate_relative_path(report.folder, label="review folder")
+        entries: dict[str, PassportFileEntry] = {}
+        for entry in report.entries:
+            relative = fs_safe.validate_relative_path(entry.current_path, label="review file")
+            if scope not in relative.parents or entry.current_path in entries or entry.error is not None:
+                raise RecognitionError(f"Invalid, duplicate or out-of-scope review entry: {relative}")
+            entries[entry.current_path] = entry
+    except (passport_review.PassportReviewError, fs_safe.UnsafePathError) as exc:
+        raise RecognitionError(str(exc)) from exc
+    return entries
+
+
+def _recognition_items(
+    conn: sqlite3.Connection, root: Path, entries: list[PassportFileEntry]
+) -> list[tuple[Path, bool]]:
+    """Verify each reviewed indexed copy and compute its current AI eligibility."""
+    rules = common.load_rules()
+    blocked_flag = SecurityFlag.NEVER_SEND_TO_LLM.value
+    blocked_patterns = [
+        *rules.get(blocked_flag, []),
+        *(
+            pattern
+            for category in rules.get("categories", [])
+            if category.get("security_flag") == blocked_flag
+            for pattern in category.get("patterns", [])
+        ),
+    ]
+    destinations: dict[Path, list[db.FileRecord]] = {}
+    requested = {Path(entry.current_path) for entry in entries}
+    for record in db.iter_all(conn, status=FileStatus.APPLIED.value):
+        if record.target_rel_path and record.target_file_name:
+            destination = Path(record.target_rel_path) / record.target_file_name
+            if destination in requested:
+                destinations.setdefault(destination, []).append(record)
+
+    items: list[tuple[Path, bool]] = []
+    for entry in entries:
+        relative = Path(entry.current_path)
+        records = destinations.get(relative, [])
+        if len(records) != 1 or records[0].id != entry.record_id or records[0].sha256 != entry.sha256:
+            raise RecognitionError(f"Index no longer matches reviewed file: {relative}")
+        record = records[0]
+        try:
+            path = fs_safe.resolve_regular_file_no_symlink(root, relative)
+        except fs_safe.UnsafePathError as exc:
+            raise RecognitionError(str(exc)) from exc
+        if common.sha256_file(path) != entry.sha256:
+            raise RecognitionError(f"File changed since review: {relative}")
+        blocked = (
+            record.security_flag == blocked_flag
+            or common.match_any_pattern(blocked_patterns, record.source_path)
+            or common.match_any_pattern(blocked_patterns, entry.current_path)
+        )
+        items.append((path, not blocked))
+    return items
+
+
 def run_content_recognition(
     conn: sqlite3.Connection, config: common.VaultConfigInput, report_path: Path
 ) -> tuple[Path, list[dict[str, Any]]]:
@@ -867,23 +925,10 @@ def run_content_recognition(
     Returns:
         Tuple of `(recognition_report_path, results_list)`.
     """
-    report = json.loads(report_path.read_text(encoding="utf-8"))
+    entries = _content_review_entries(report_path)
     root = common.get_vault_root(config)
-    rules = common.load_rules()
-    blocked_patterns = rules.get(SecurityFlag.NEVER_SEND_TO_LLM.value, [])
+    items = _recognition_items(conn, root, list(entries.values()))
     use_dial = dial_api.is_enabled(config)
-
-    items: list[tuple[Path, bool]] = []
-    for entry in report.get("entries", []):
-        rel_path = entry["current_path"]
-        record = db.get_by_id(conn, entry["record_id"])
-        blocked = (
-            record is None
-            or record.security_flag == SecurityFlag.NEVER_SEND_TO_LLM.value
-            or common.match_any_pattern(blocked_patterns, record.source_path)
-            or common.match_any_pattern(blocked_patterns, rel_path)
-        )
-        items.append((root / rel_path, not blocked))
 
     results = recognize_files(root, items, config, use_dial=use_dial)
     out_path = report_path.with_name(f"{report_path.stem}-recognition.json")
@@ -892,26 +937,46 @@ def run_content_recognition(
     return out_path, results
 
 
-def retry_failed(root: Path, payload: dict[str, Any], config: common.VaultConfigInput) -> tuple[int, int]:
+def retry_failed(
+    conn: sqlite3.Connection, config: common.VaultConfigInput, report_path: Path, payload: dict[str, Any]
+) -> tuple[int, int]:
     """Re-run AI sequentially only for items whose previous call failed.
 
     Args:
-        root: Vault root.
-        payload: Parsed `<report>-recognition.json`; updated in place.
+        conn: Open vault database connection.
         config: Loaded `VaultConfig` or configuration mapping.
+        report_path: Original content-review manifest.
+        payload: Parsed `<report>-recognition.json`; updated in place.
 
     Returns:
         Tuple of `(retried_count, still_failing_count)`.
+
+    Raises:
+        RecognitionError: If any retry item is invalid, stale, or blocked by current security policy.
     """
-    failed = [index for index, item in enumerate(payload.get("items", [])) if item.get("dial_error")]
+    items = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+        raise RecognitionError("Invalid recognition report: expected a list of item objects.")
+    failed = [(index, item.get("path")) for index, item in enumerate(items) if item.get("dial_error")]
     if not failed:
         return 0, 0
+    entries = _content_review_entries(report_path)
+    pending: list[PassportFileEntry] = []
+    seen: set[str] = set()
+    for _, relative in failed:
+        if not isinstance(relative, str) or relative not in entries or relative in seen:
+            raise RecognitionError("Retry item is missing from the content review or is duplicated.")
+        pending.append(entries[relative])
+        seen.add(relative)
+
+    root = common.get_vault_root(config)
+    paths = _recognition_items(conn, root, pending)
+    for path, allowed in paths:
+        if not allowed:
+            raise RecognitionError(f"AI retry blocked by never_send_to_llm: {path.relative_to(root)}")
+
     cfg_map = common.ensure_config_dict(config)
     serial = {**cfg_map, "recognition": {**(cfg_map.get("recognition") or {}), "workers": 1}}
-    paths = [(root / payload["items"][index]["path"], True) for index in failed]
-    for path, _ in paths:
-        if not path.resolve().is_relative_to(root.resolve()) or not path.is_file():
-            raise RecognitionError(f"Recognition item is not a vault file: {path}")
-    for index, result in zip(failed, recognize_files(root, paths, serial, use_dial=True), strict=True):
-        payload["items"][index] = result
-    return len(failed), sum(1 for index in failed if payload["items"][index].get("dial_error"))
+    for (index, _), result in zip(failed, recognize_files(root, paths, serial, use_dial=True), strict=True):
+        items[index] = result
+    return len(failed), sum(1 for index, _ in failed if items[index].get("dial_error"))
