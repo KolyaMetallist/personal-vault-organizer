@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `remove --execute` and `duplicates --execute` hide files first and delete them only after the index commits, restoring them if the index update fails.
 - Match index records stored at the vault root (`target_rel_path: "."`) in `remove` and `duplicates`, so root-level protected files and directory units keep their index checks.
 - `set-date` rejects paths with symlinked parent directories, including links that point back into the vault.
+- Validate the nested group and cluster fields of `duplicates` reports, so malformed reviewed reports are rejected instead of raising a traceback.
 - Validate recognition options, classification rules, and media filters before use, and report malformed configuration at the CLI.
 - Verify recognized and retried files against the current vault index and review manifest; AI retries also recheck `never_send_to_llm`.
 - Keep passport-review errors visible without applying those entries or moving them as part of a folder rename.

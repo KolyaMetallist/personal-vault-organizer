@@ -60,6 +60,34 @@ class VaultDuplicatesTests(unittest.TestCase):
         self.assertEqual(statuses["scan.pdf"], "suppressed")
         self.assertEqual(statuses["2024-01-01_Doc.pdf"], "applied")
 
+    def test_malformed_reviewed_groups_are_rejected_without_deleting(self) -> None:
+        """Wrongly typed group fields produce `DuplicateError`, not a traceback."""
+        self._place("A/doc.pdf", b"same")
+        self._place("B/doc.pdf", b"same")
+        payload = vault_duplicates.create_review(self.conn, self.config, self.report)
+        sha256 = payload["exact_groups"][0]["sha256"]
+        member = {"path": "A/doc.pdf", "sha256": sha256}
+        bad_sections = {
+            "keep is a number": {"exact_groups": [{"sha256": sha256, "keep": 1, "remove": []}]},
+            "remove is a string": {"exact_groups": [{"sha256": sha256, "keep": ["A/doc.pdf"], "remove": "B/doc.pdf"}]},
+            "path is not a string": {"exact_groups": [{"sha256": sha256, "keep": [1], "remove": ["B/doc.pdf"]}]},
+            "group is not an object": {"exact_groups": ["A/doc.pdf"]},
+            "cluster member path": {
+                "exact_groups": [],
+                "similar_images": [{"members": [{"path": 5, "sha256": sha256}], "keep": ["A"], "remove": ["B"]}],
+            },
+            "cluster keep": {
+                "exact_groups": [],
+                "similar_images": [{"members": [member], "keep": "A/doc.pdf", "remove": ["B/doc.pdf"]}],
+            },
+        }
+        for label, section in bad_sections.items():
+            with self.subTest(label), self.assertRaises(vault_duplicates.DuplicateError):
+                self.report.write_text(json.dumps({**payload, "similar_images": [], **section}), encoding="utf-8")
+                vault_duplicates.apply_review(self.conn, self.config, self.report)
+        self.assertTrue((self.vault / "A/doc.pdf").exists())
+        self.assertTrue((self.vault / "B/doc.pdf").exists())
+
     def test_root_level_signed_copy_cannot_be_removed(self) -> None:
         """A signed record stored with `target_rel_path="."` stays protected at the vault root."""
         self._place("signed.pdf", b"same", signed=True)

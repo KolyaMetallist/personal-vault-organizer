@@ -18,6 +18,7 @@ from pydantic import (
     Field,
     StrictBool,
     StrictInt,
+    StrictStr,
     field_validator,
     model_validator,
 )
@@ -500,6 +501,35 @@ class ReconcileReportModel(BaseModel):
     entries: list[dict[str, Any]]
 
 
+class DuplicateExactGroupModel(BaseModel):
+    """Byte-identical group inside a `duplicates` review report."""
+
+    model_config = ConfigDict(extra="allow")
+
+    sha256: StrictStr
+    keep: list[StrictStr]
+    remove: list[StrictStr]
+
+
+class DuplicateImageMemberModel(BaseModel):
+    """One image of a perceptual-similarity cluster."""
+
+    model_config = ConfigDict(extra="allow")
+
+    path: StrictStr
+    sha256: StrictStr
+
+
+class DuplicateImageClusterModel(BaseModel):
+    """Perceptually similar images inside a `duplicates` review report."""
+
+    model_config = ConfigDict(extra="allow")
+
+    members: list[DuplicateImageMemberModel]
+    keep: list[StrictStr]
+    remove: list[StrictStr] = Field(default_factory=list)
+
+
 class DuplicateReportModel(BaseModel):
     """Schema validating a `duplicates` review report."""
 
@@ -507,5 +537,5 @@ class DuplicateReportModel(BaseModel):
 
     version: Literal[1]
     vault_root: str
-    exact_groups: list[dict[str, Any]]
-    similar_images: list[dict[str, Any]] = Field(default_factory=list)
+    exact_groups: list[DuplicateExactGroupModel]
+    similar_images: list[DuplicateImageClusterModel] = Field(default_factory=list)
