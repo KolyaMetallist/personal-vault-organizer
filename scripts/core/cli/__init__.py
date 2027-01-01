@@ -117,7 +117,7 @@ def main(argv: list[str]) -> int:
         return cmd_init(args)
 
     try:
-        config = common.load_config()
+        config = common.load_vault_config()
     except common.VaultConfigError as exc:
         print(str(exc), file=sys.stderr)
         return 1

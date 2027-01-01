@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from scripts.core import cli
 from scripts.core.domain.classify import FALLBACK_TARGET_REL_PATH, classify_file
-from scripts.core.domain.schemas import VaultConfig
+from scripts.core.domain.schemas import AIProviderConfig, MountSyncTarget, VaultConfig
 from scripts.core.infra import common, db
 from scripts.core.infra.ai import ai_provider
 from scripts.core.services import plan, scan, sync
@@ -277,6 +277,19 @@ class PlanSelfCheckTests(unittest.TestCase):
                 self.assertEqual(plan_res.total_files, 0)
             finally:
                 conn.close()
+
+    def test_vault_config_validates_provider_and_legacy_sync_targets(self) -> None:
+        config = VaultConfig(
+            vault_root="/tmp/vault",
+            ai_api={"provider": "openai_compatible"},
+            sync_targets={"backup": {"mount_path": "/mnt/backup", "target_root": "Vault"}},
+        )
+        self.assertIsInstance(config.sync_targets["backup"], MountSyncTarget)
+        self.assertEqual(common.ensure_config_dict(config)["sync_targets"]["backup"]["kind"], "mount")
+        with self.assertRaises(ValueError):
+            AIProviderConfig(provider="diial")
+        with self.assertRaises(ValueError):
+            VaultConfig(vault_root="/tmp/vault", sync_targets={"backup": {"kind": "unknown"}})
 
     def test_status_and_plan_json_output_and_warnings(self) -> None:
         """Verify `--json` emits clean JSON and service warnings are returned, not printed."""

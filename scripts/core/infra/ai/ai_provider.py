@@ -208,7 +208,8 @@ class OpenAICompatibleProvider:
         for delay in (*retry_delays, None):
             request = urllib.request.Request(url, data=body, method="POST", headers=headers)
             try:
-                with urllib.request.urlopen(request, timeout=self.settings.timeout_seconds) as response:
+                opener = urllib.request.build_opener(NoRedirectHandler())
+                with opener.open(request, timeout=self.settings.timeout_seconds) as response:
                     reply = json.loads(response.read().decode("utf-8"))
                 return str(reply["choices"][0]["message"]["content"])
             except urllib.error.HTTPError as exc:

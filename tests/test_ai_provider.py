@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import unittest
+import urllib.error
 from unittest import mock
 
 from scripts.core import ai_provider, cli, common
@@ -62,6 +63,41 @@ class AIProviderTests(unittest.TestCase):
             url, headers = provider._endpoint_and_headers()
         self.assertEqual(url, "https://api.example.com/v1/chat/completions")
         self.assertEqual(headers["Authorization"], "Bearer dummy-token")
+
+    def test_chat_completion_uses_no_redirect_opener(self) -> None:
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = b'{"choices":[{"message":{"content":"ok"}}]}'
+        opener = mock.Mock()
+        opener.open.return_value = response
+        settings = ai_provider.ProviderConfig(
+            provider="openai_compatible",
+            enabled=True,
+            base_url="https://api.example.com",
+            model="gpt-test",
+        )
+        with mock.patch.object(ai_provider.urllib.request, "build_opener", return_value=opener) as build_opener:
+            result = ai_provider.OpenAICompatibleProvider(settings).chat_completion([], retry_delays=())
+        self.assertEqual(result, "ok")
+        self.assertIsInstance(build_opener.call_args.args[0], ai_provider.NoRedirectHandler)
+        opener.open.assert_called_once()
+
+    def test_redirect_is_not_followed_for_chat_completion(self) -> None:
+        settings = ai_provider.ProviderConfig(
+            provider="openai_compatible",
+            enabled=True,
+            base_url="https://api.example.com",
+            model="gpt-test",
+        )
+        opener = mock.Mock()
+        opener.open.side_effect = urllib.error.HTTPError(
+            "https://api.example.com/v1/chat/completions", 302, "redirect", {}, None
+        )
+        with (
+            mock.patch.object(ai_provider.urllib.request, "build_opener", return_value=opener),
+            self.assertRaises(ai_provider.AIProviderError),
+        ):
+            ai_provider.OpenAICompatibleProvider(settings).chat_completion([], retry_delays=())
+        opener.open.assert_called_once()
 
     def test_dial_endpoint_requires_keychain_secret(self) -> None:
         """DIAL raises an error without exposing secrets when no Keychain entry exists."""

@@ -42,6 +42,7 @@ from scripts.core import (
     source_coverage,
 )
 from scripts.core import remove as remove_mod
+from scripts.core.infra import fs_safe
 
 
 def _empty_media_filter() -> dict[str, Any]:
@@ -1038,6 +1039,25 @@ class ContentReviewReportTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 plan._write_content_review_csv([], link)
             self.assertEqual(target.read_text(), "unchanged")
+
+    def test_private_json_writers_refuse_symlinked_parent_directories(self) -> None:
+        """Private JSON writes do not follow a symlinked report directory."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            outside = root / "outside"
+            outside.mkdir()
+            existing = outside / "report.json"
+            existing.write_text("unchanged")
+            link = root / "reports"
+            link.symlink_to(outside, target_is_directory=True)
+
+            with self.assertRaises(OSError):
+                fs_safe.write_new_private_json(link / "new.json", {"private": True})
+            with self.assertRaises(OSError):
+                fs_safe.write_private_json_atomic(link / "report.json", {"private": True})
+
+            self.assertFalse((outside / "new.json").exists())
+            self.assertEqual(existing.read_text(), "unchanged")
 
     def test_report_does_not_truncate_a_hard_link_target(self) -> None:
         """Replacing the generated report does not modify another linked file."""

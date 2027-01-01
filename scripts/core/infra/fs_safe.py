@@ -5,10 +5,11 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import secrets
 import stat
 import sys
-import tempfile
 import unicodedata
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -180,6 +181,41 @@ def sync_directory(path: Path) -> None:
         os.close(fd)
 
 
+def _open_parent_directory(path: Path, *, create_parents: bool) -> int:
+    """Open a destination's parent through directory descriptors, refusing symlinks."""
+    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+        raise OSError("Safe directory traversal is unsupported on this platform")
+
+    if sys.platform == "darwin" and path.is_absolute():
+        for alias, canonical in (("/tmp", "/private/tmp"), ("/var", "/private/var")):
+            alias_path = Path(alias)
+            if (path == alias_path or alias_path in path.parents) and os.path.realpath(alias) == canonical:
+                path = Path(canonical, *path.relative_to(alias_path).parts)
+                break
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    current_fd = os.open(path.anchor or ".", flags)
+    parts = path.parent.parts[1:] if path.is_absolute() else path.parent.parts
+    try:
+        for part in parts:
+            if part == ".":
+                continue
+            try:
+                next_fd = os.open(part, flags, dir_fd=current_fd)
+            except FileNotFoundError:
+                if not create_parents:
+                    raise
+                with suppress(FileExistsError):
+                    os.mkdir(part, dir_fd=current_fd)
+                next_fd = os.open(part, flags, dir_fd=current_fd)
+            os.close(current_fd)
+            current_fd = next_fd
+        return current_fd
+    except BaseException:
+        os.close(current_fd)
+        raise
+
+
 def write_new_private_json(
     path: Path,
     payload: dict[str, Any] | list[Any],
@@ -202,19 +238,21 @@ def write_new_private_json(
     Raises:
         OSError: If creation, writing, or synchronization fails.
     """
-    if create_parents:
-        path.parent.mkdir(parents=True, exist_ok=True)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(path, flags, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, ensure_ascii=False, indent=indent)
-        if trailing_newline:
-            handle.write("\n")
+    parent_fd = _open_parent_directory(path, create_parents=create_parents)
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        fd = os.open(path.name, flags, 0o600, dir_fd=parent_fd)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=indent)
+            if trailing_newline:
+                handle.write("\n")
+            if fsync:
+                handle.flush()
+                os.fsync(handle.fileno())
         if fsync:
-            handle.flush()
-            os.fsync(handle.fileno())
-    if fsync:
-        sync_directory(path.parent)
+            os.fsync(parent_fd)
+    finally:
+        os.close(parent_fd)
 
 
 def write_private_json_atomic(path: Path, payload: dict[str, Any] | list[Any], *, indent: int = 2) -> None:
@@ -228,12 +266,29 @@ def write_private_json_atomic(path: Path, payload: dict[str, Any] | list[Any], *
     Raises:
         OSError: If the destination is a symlink or atomic replacement fails.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.is_symlink():
-        raise OSError(f"Refusing to overwrite symlink: {path}")
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    tmp_path = Path(tmp_name)
+    parent_fd = _open_parent_directory(path, create_parents=True)
+    fd = -1
+    tmp_name: str | None = None
     try:
+        try:
+            target_mode = os.stat(path.name, dir_fd=parent_fd, follow_symlinks=False).st_mode
+        except FileNotFoundError:
+            target_mode = None
+        if target_mode is not None and stat.S_ISLNK(target_mode):
+            raise OSError(f"Refusing to overwrite symlink: {path}")
+
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        for _ in range(100):
+            candidate = f".{path.name}.{secrets.token_hex(8)}.tmp"
+            try:
+                fd = os.open(candidate, flags, 0o600, dir_fd=parent_fd)
+                tmp_name = candidate
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise FileExistsError("Could not allocate a private temporary file")
+
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             fd = -1
@@ -241,14 +296,22 @@ def write_private_json_atomic(path: Path, payload: dict[str, Any] | list[Any], *
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        if path.is_symlink():
+        try:
+            target_mode = os.stat(path.name, dir_fd=parent_fd, follow_symlinks=False).st_mode
+        except FileNotFoundError:
+            target_mode = None
+        if target_mode is not None and stat.S_ISLNK(target_mode):
             raise OSError(f"Refusing to overwrite symlink: {path}")
-        os.replace(tmp_path, path)
+        os.replace(tmp_name, path.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        tmp_name = None
+        os.fsync(parent_fd)
     finally:
         if fd != -1:
             os.close(fd)
-        if tmp_path.exists():
-            tmp_path.unlink()
+        if tmp_name is not None:
+            with suppress(FileNotFoundError):
+                os.unlink(tmp_name, dir_fd=parent_fd)
+        os.close(parent_fd)
 
 
 def require_private_file(path: Path, *, label: str = "report") -> None:

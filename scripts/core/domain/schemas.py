@@ -36,7 +36,7 @@ class AIProviderConfig(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    provider: str = "openai_compatible"
+    provider: Literal["dial", "openai_compatible"] = "openai_compatible"
     enabled: bool = False
     base_url: str = ""
     model: str = ""
@@ -175,10 +175,31 @@ class VaultConfig(BaseModel):
     sources: list[SourceConfig] = Field(default_factory=list)
     inbox_paths: list[str] | None = None
     media_filter_local: MediaFilterLocalConfig | None = None
-    sync_targets: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    sync_targets: dict[str, SyncTargetConfig] = Field(default_factory=dict)
     ai_api: dict[str, Any] | None = None
     dial_api: dict[str, Any] | None = None
     recognition: dict[str, Any] | None = None
+
+    @field_validator("sync_targets", mode="before")
+    @classmethod
+    def _infer_legacy_sync_target_kinds(cls, value: object) -> object:
+        """Infer target kinds for legacy configurations that omit the `kind` field."""
+        if not isinstance(value, dict):
+            return value
+
+        targets: dict[str, Any] = {}
+        for name, config in value.items():
+            if not isinstance(config, dict) or "kind" in config:
+                targets[name] = config
+            elif "rclone_remote" in config or "source_path" in config:
+                targets[name] = {**config, "kind": "rclone"}
+            elif "mount_path" in config:
+                targets[name] = {**config, "kind": "mount"}
+            elif any(key in config for key in ("host", "port", "user", "remote_path")):
+                targets[name] = {**config, "kind": "ssh"}
+            else:
+                targets[name] = config
+        return targets
 
 
 class RuleCategory(BaseModel):

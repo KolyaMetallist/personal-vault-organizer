@@ -136,11 +136,11 @@ def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield conn
+        conn.commit()
     except BaseException:
         with suppress(sqlite3.Error):
             conn.rollback()
         raise
-    conn.commit()
 
 
 def _rebase(rel_path: str, old: str, new: str) -> str | None:
@@ -364,8 +364,10 @@ def update_fields(conn: sqlite3.Connection, file_id: int, **fields: object) -> N
     if unknown:
         raise ValueError(f"Unknown file record column(s): {', '.join(sorted(unknown))}")
     assignments = ", ".join(f"{key} = ?" for key in fields)
+    owns_transaction = not conn.in_transaction
     conn.execute(f"UPDATE files SET {assignments} WHERE id = ?", (*fields.values(), file_id))
-    conn.commit()
+    if owns_transaction:
+        conn.commit()
 
 
 def count_by_status(conn: sqlite3.Connection) -> dict[str, int]:
