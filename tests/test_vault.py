@@ -387,6 +387,26 @@ class RemoveTests(unittest.TestCase):
             remove_mod.remove_file(self.conn, self.config, "Finance/receipt.pdf", execute=True)
         self.assertTrue(self.vault_file.exists())
 
+    def test_root_level_applied_file_is_found_and_root_directory_units_are_protected(self) -> None:
+        """Records with `target_rel_path="."` match root-level vault paths."""
+        (self.vault / "root.pdf").write_bytes(b"root bytes")
+        db.upsert_file_record(self.conn, db.FileRecord(
+            source_id="personal_mac", source_path=str(self.root / "root-src.pdf"), file_name="root.pdf", ext="pdf",
+            size_bytes=10, sha256=hashlib.sha256(b"root bytes").hexdigest(),
+            target_rel_path=".", target_file_name="root.pdf", status="applied",
+        ))
+        plan = remove_mod.remove_file(self.conn, self.config, "root.pdf", execute=False)
+        self.assertEqual(plan.rel_path, "root.pdf")
+
+        (self.vault / "Unit").mkdir()
+        (self.vault / "Unit" / "inner.pdf").write_bytes(b"inner")
+        db.upsert_file_record(self.conn, db.FileRecord(
+            source_id="personal_mac", source_path=str(self.root / "Unit"), file_name="Unit", ext="",
+            size_bytes=5, sha256="d" * 64, target_rel_path=".", target_file_name="Unit", status="applied",
+        ))
+        with self.assertRaisesRegex(remove_mod.RemoveError, "indexed directory unit"):
+            remove_mod.remove_file(self.conn, self.config, "Unit/inner.pdf", execute=False)
+
     def test_failed_index_commit_restores_file(self) -> None:
         """A database failure after staging leaves the vault copy and index unchanged."""
         with (
@@ -858,6 +878,15 @@ class SetDateTests(unittest.TestCase):
                 self.assertEqual(db.get_by_id(conn, record_id).modified_at_orig, when.isoformat())
                 with self.assertRaises(file_dates.SetDateError):
                     file_dates.set_indexed_file_date(conn, config, "../vault.db", when, execute=False)
+                (vault_root / "alias").symlink_to(vault_root / "04_MEDICAL", target_is_directory=True)
+                before = target.stat().st_mtime
+                with patch.object(common, "set_file_times") as set_times:
+                    with self.assertRaises(file_dates.SetDateError):
+                        file_dates.set_indexed_file_date(
+                            conn, config, "alias/result.pdf", datetime(2000, 1, 1), execute=True
+                        )
+                    set_times.assert_not_called()
+                self.assertEqual(target.stat().st_mtime, before)
             finally:
                 conn.close()
 

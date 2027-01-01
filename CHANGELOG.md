@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Read `content-plan` review and recognition reports only as private `0600` files without symlinks, and reject route folders that escape the vault or use hidden/reserved segments.
 - Keep AI batch suggestions only when their strict integer IDs match the requested items one-to-one.
 - `remove --execute` and `duplicates --execute` hide files first and delete them only after the index commits, restoring them if the index update fails.
+- Match index records stored at the vault root (`target_rel_path: "."`) in `remove` and `duplicates`, so root-level protected files and directory units keep their index checks.
+- `set-date` rejects paths with symlinked parent directories, including links that point back into the vault.
 - Validate recognition options, classification rules, and media filters before use, and report malformed configuration at the CLI.
 - Verify recognized and retried files against the current vault index and review manifest; AI retries also recheck `never_send_to_llm`.
 - Keep passport-review errors visible without applying those entries or moving them as part of a folder rename.

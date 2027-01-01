@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from scripts.core.domain.enums import FileStatus
+from scripts.core.domain.path_rules import indexed_vault_path
 from scripts.core.infra import common, db, fs_safe
 
 _SKIPPED_TOP_DIRS = frozenset({"_META"})
@@ -48,7 +49,7 @@ def _applied_records_by_path(conn: sqlite3.Connection) -> dict[str, db.FileRecor
     mapping: dict[str, db.FileRecord] = {}
     for record in db.iter_all(conn, status=FileStatus.APPLIED.value):
         if record.target_rel_path and record.target_file_name:
-            mapping[fs_safe.nfc(f"{record.target_rel_path}/{record.target_file_name}")] = record
+            mapping[fs_safe.nfc(indexed_vault_path(record.target_rel_path, record.target_file_name))] = record
     return mapping
 
 

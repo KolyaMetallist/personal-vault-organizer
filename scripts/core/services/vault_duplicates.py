@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 from pydantic import ValidationError
 
 from scripts.core.domain.enums import FileStatus
+from scripts.core.domain.path_rules import indexed_vault_path
 from scripts.core.domain.schemas import DuplicateReportModel
 from scripts.core.infra import common, db, fs_safe
 
@@ -54,7 +55,7 @@ def _index_records(conn: sqlite3.Connection) -> dict[str, db.FileRecord]:
     records: dict[str, db.FileRecord] = {}
     for record in db.iter_all(conn, status=FileStatus.APPLIED.value):
         if record.target_rel_path and record.target_file_name:
-            records[fs_safe.nfc(f"{record.target_rel_path}/{record.target_file_name}")] = record
+            records[fs_safe.nfc(indexed_vault_path(record.target_rel_path, record.target_file_name))] = record
     return records
 
 

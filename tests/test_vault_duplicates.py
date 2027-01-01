@@ -60,6 +60,18 @@ class VaultDuplicatesTests(unittest.TestCase):
         self.assertEqual(statuses["scan.pdf"], "suppressed")
         self.assertEqual(statuses["2024-01-01_Doc.pdf"], "applied")
 
+    def test_root_level_signed_copy_cannot_be_removed(self) -> None:
+        """A signed record stored with `target_rel_path="."` stays protected at the vault root."""
+        self._place("signed.pdf", b"same", signed=True)
+        self._place("B/copy.pdf", b"same")
+        payload = vault_duplicates.create_review(self.conn, self.config, self.report)
+        payload["exact_groups"][0]["keep"] = ["B/copy.pdf"]
+        payload["exact_groups"][0]["remove"] = ["signed.pdf"]
+        self.report.write_text(json.dumps(payload), encoding="utf-8")
+        with self.assertRaisesRegex(vault_duplicates.DuplicateError, "Protected signed"):
+            vault_duplicates.apply_review(self.conn, self.config, self.report)
+        self.assertTrue((self.vault / "signed.pdf").exists())
+
     def test_failed_index_commit_restores_all_files(self) -> None:
         """Files staged for deletion are restored when the index transaction fails."""
         self._place("A/2024-01-01_Doc.pdf", b"same")

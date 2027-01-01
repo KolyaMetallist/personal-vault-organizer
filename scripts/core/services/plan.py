@@ -26,6 +26,7 @@ from scripts.core.domain.enums import (
     SecurityFlag,
     strictest_security_flag,
 )
+from scripts.core.domain.path_rules import indexed_vault_path
 from scripts.core.infra import common, db, fs_safe
 from scripts.core.infra.ai import dial_api
 from scripts.core.services import dedup
@@ -355,7 +356,7 @@ def _write_needs_llm_json(
             "file_name": record.file_name,
         }
         if record.status == FileStatus.APPLIED.value:
-            item["vault_path"] = f"{record.target_rel_path}/{record.target_file_name}"
+            item["vault_path"] = indexed_vault_path(record.target_rel_path, record.target_file_name)
         if record.id in suggestions:
             suggestion = suggestions[record.id]
             item.update(

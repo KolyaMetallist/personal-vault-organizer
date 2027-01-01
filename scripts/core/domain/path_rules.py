@@ -72,3 +72,16 @@ def validate_name_component(value: object, *, label: str = "name") -> str:
     ):
         raise UnsafePathError(f"Invalid file or folder name in {label}")
     return value
+
+
+def indexed_vault_path(folder: str, name: str) -> str:
+    """Join an index `target_rel_path` and file name, treating `.` as the vault root.
+
+    Args:
+        folder: Indexed destination folder; `.` means the vault root.
+        name: Indexed destination file or directory name.
+
+    Returns:
+        Normalized vault-relative POSIX path without a leading `./`.
+    """
+    return PurePosixPath(folder, name).as_posix()

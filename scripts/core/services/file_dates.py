@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from scripts.core.infra import common, db
+from scripts.core.infra import common, db, fs_safe
 
 
 class SetDateError(Exception):
@@ -44,10 +44,11 @@ def set_indexed_file_date(
         SetDateError: If the path escapes the vault, is not a regular file, or has no applied row.
     """
     vault_root = common.get_vault_root(config).resolve()
-    path = vault_root / rel_path
-    if path.is_symlink() or not path.is_file() or vault_root not in path.resolve().parents:
-        raise SetDateError(f"{rel_path!r} is not a regular file inside the vault")
-    rel = path.resolve().relative_to(vault_root)
+    try:
+        rel = fs_safe.validate_relative_path(rel_path, label="set-date path")
+        path = fs_safe.resolve_regular_file_no_symlink(vault_root, rel)
+    except fs_safe.UnsafePathError as exc:
+        raise SetDateError(f"{rel_path!r} is not a regular file inside the vault: {exc}") from exc
     row = db.get_applied_dates_by_path(conn, rel.parent.as_posix(), rel.name)
     if row is None:
         raise SetDateError(f"{rel_path!r} has no applied index record")
