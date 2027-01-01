@@ -24,7 +24,7 @@ from pydantic import (
 )
 
 from scripts.core.domain.enums import SecurityFlag
-from scripts.core.domain.path_rules import validate_relative_path
+from scripts.core.domain.path_rules import validate_name_component, validate_relative_path
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -323,9 +323,11 @@ class RoutesFileModel(BaseModel):
     @field_validator("renames")
     @classmethod
     def _validate_renames(cls, value: dict[str, str]) -> dict[str, str]:
-        """Ensure every rename description is non-empty."""
-        if not all(isinstance(v, str) and v for v in value.values()):
-            raise ValueError("renames must map file names to descriptions")
+        """Ensure every rename description is a single safe, visible name component."""
+        for key, description in value.items():
+            validate_name_component(description, label=f"renames[{key!r}]")
+            if description.startswith("."):
+                raise ValueError(f"renames[{key!r}] must not start with a dot")
         return value
 
     @field_validator("dates")

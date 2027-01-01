@@ -89,6 +89,12 @@ class ContentPlanTests(unittest.TestCase):
             with self.subTest(folder=folder), self.assertRaises(content_plan.ContentPlanError):
                 self._routes(f"routes:\n  - name: 'x'\n    folder: '{folder}'\n")
 
+    def test_rename_descriptions_must_be_single_safe_name(self) -> None:
+        """Rename descriptions cannot inject path separators, dot names, or control characters."""
+        for description in ("../outside", "a/b", "a\\\\b", "..", ".hidden", "bad\\x01name"):
+            with self.subTest(description), self.assertRaises(content_plan.ContentPlanError):
+                self._routes(f'renames:\n  scan.pdf: "{description}"\n')
+
     def test_recognition_report_must_be_private_regular_file(self) -> None:
         """Recognition hints are read only from a private file without symlinks."""
         routes = self._routes("renames: {}\n")

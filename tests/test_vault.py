@@ -624,6 +624,28 @@ class GdriveAuditBucketsTests(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_audit_reports_refuse_symlinked_report_directory(self) -> None:
+        """Audit reports are not written through a symlinked `reports/audit` directory."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            outside = base / "outside"
+            outside.mkdir()
+            (base / "reports").mkdir()
+            (base / "reports" / "audit").symlink_to(outside, target_is_directory=True)
+            classified = gdrive_audit.ClassifiedEntries()
+            report_path = patch.object(
+                gdrive_audit.common, "report_path", side_effect=lambda sub, name: base / "reports" / sub / name
+            )
+            with report_path, self.assertRaises(OSError):
+                gdrive_audit.write_gdrive_audit_reports(classified, {})
+            self.assertEqual(list(outside.iterdir()), [])
+
+            (base / "reports" / "audit").unlink()
+            with report_path:
+                csv_path, html_path = gdrive_audit.write_gdrive_audit_reports(classified, {})
+            self.assertEqual(csv_path.read_bytes(), ",".join(gdrive_audit._REPORT_HEADER).encode() + b"\r\n")
+            self.assertIn("Google Drive legacy audit", html_path.read_text(encoding="utf-8"))
+
     def test_native_export_gets_drive_modification_date(self) -> None:
         def fake_export(args: list[str]) -> None:
             self.assertEqual(args[1:4], ["copyto", "--drive-export-formats=docx", "remote:Flat/Plan"])
@@ -887,6 +909,36 @@ class SetDateTests(unittest.TestCase):
                         )
                     set_times.assert_not_called()
                 self.assertEqual(target.stat().st_mtime, before)
+            finally:
+                conn.close()
+
+
+    def test_failed_index_update_restores_file_dates(self) -> None:
+        """A failing index update puts the original file timestamps back."""
+        with tempfile.TemporaryDirectory() as tmp:
+            vault_root = Path(tmp) / "vault"
+            vault_root.mkdir()
+            target = vault_root / "result.pdf"
+            target.write_bytes(b"pdf")
+            os.utime(target, (1_600_000_000, 1_600_000_000))
+            conn = db.connect(Path(tmp) / "vault.db")
+            try:
+                record_id = db.upsert_file_record(conn, db.FileRecord(
+                    source_id="inbox", source_path="/src/result.pdf", file_name="result.pdf", ext="pdf",
+                    size_bytes=3, sha256="b" * 64, md5="c" * 32, created_at_orig="2020-09-13T15:26:40",
+                    modified_at_orig="2020-09-13T15:26:40", target_rel_path=".",
+                    target_file_name="result.pdf", status="applied",
+                ))
+                with (
+                    patch.object(common, "set_birthtime", return_value=False),
+                    patch.object(db, "update_fields", side_effect=sqlite3.OperationalError("disk I/O error")),
+                    self.assertRaises(sqlite3.OperationalError),
+                ):
+                    file_dates.set_indexed_file_date(
+                        conn, {"vault_root": str(vault_root)}, "result.pdf", datetime(2001, 2, 3), execute=True
+                    )
+                self.assertEqual(target.stat().st_mtime, 1_600_000_000)
+                self.assertEqual(db.get_by_id(conn, record_id).modified_at_orig, "2020-09-13T15:26:40")
             finally:
                 conn.close()
 

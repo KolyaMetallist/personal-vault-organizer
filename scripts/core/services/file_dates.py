@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -61,7 +63,22 @@ def set_indexed_file_date(
     )
     if not execute:
         return result
+    before = path.stat()
     result.birthtime_set = common.set_file_times(path, when)
-    result.new_dates = common.get_orig_dates(path)
-    db.update_fields(conn, row[0], created_at_orig=result.new_dates[0], modified_at_orig=result.new_dates[1])
+    try:
+        result.new_dates = common.get_orig_dates(path)
+        with db.transaction(conn):
+            db.update_fields(conn, row[0], created_at_orig=result.new_dates[0], modified_at_orig=result.new_dates[1])
+    except BaseException:
+        _restore_file_times(path, before, restore_birthtime=result.birthtime_set)
+        raise
     return result
+
+
+def _restore_file_times(path: Path, before: os.stat_result, *, restore_birthtime: bool) -> None:
+    """Put back the timestamps captured before a failed index update (best effort)."""
+    with suppress(OSError):
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    birthtime = getattr(before, "st_birthtime", None)
+    if restore_birthtime and birthtime is not None:
+        common.set_birthtime(path, datetime.fromtimestamp(birthtime))

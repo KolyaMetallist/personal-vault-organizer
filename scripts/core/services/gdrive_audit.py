@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import html
+import io
 import json
 import logging
 import shutil
@@ -216,17 +217,15 @@ def write_gdrive_audit_reports(classified: ClassifiedEntries, _config: common.Va
     """
     csv_path = common.report_path("audit", "gdrive_audit.csv")
     html_path = common.report_path("audit", "gdrive_audit.html")
-    common.ensure_parent_dir(csv_path)
-    common.ensure_parent_dir(html_path)
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer)
+    writer.writerow(_REPORT_HEADER)
+    for bucket_name, attr in _BUCKETS:
+        for entry in getattr(classified, attr):
+            writer.writerow(_entry_to_row(bucket_name, entry))
 
-    with csv_path.open("w", newline="", encoding="utf-8") as fh:
-        writer = csv.writer(fh)
-        writer.writerow(_REPORT_HEADER)
-        for bucket_name, attr in _BUCKETS:
-            for entry in getattr(classified, attr):
-                writer.writerow(_entry_to_row(bucket_name, entry))
-
-    html_path.write_text(_render_html_report(classified), encoding="utf-8")
+    fs_safe.write_text_atomic(csv_path, buffer.getvalue())
+    fs_safe.write_text_atomic(html_path, _render_html_report(classified))
     return csv_path, html_path
 
 
