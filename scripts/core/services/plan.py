@@ -557,7 +557,6 @@ def build_plan(
         except (dial_api.DialApiError, KeyError) as exc:
             message = f"plan: skipping DIAL batch classification: {exc}"
             warnings.append(message)
-            logger.warning(message)
 
     reports_dir = common.get_reports_dir("plan")
     migration_plan_csv = reports_dir / "migration_plan.csv"
