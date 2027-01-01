@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from scripts.core import cli, common, db, plan, sync
+from scripts.core.services import apply
 
 
 class PlanSecurityRegressionTests(unittest.TestCase):
@@ -419,6 +420,70 @@ class SyncSecurityRegressionTests(unittest.TestCase):
         self.assertIn("--checksum", cmd)
         self.assertIn("--no-perms", cmd)
         self.assertIn("--dry-run", cmd)
+
+
+class GeneratedOutputSymlinkTests(unittest.TestCase):
+    """Generated reports and copied bundles never follow symbolic links."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name)
+        self.outside = self.base / "outside"
+        self.outside.mkdir()
+
+    def test_plan_reports_refuse_symlinked_directory_and_file(self) -> None:
+        """Plan CSV/YAML writers reject a symlinked report directory or destination file."""
+        (self.base / "linked").symlink_to(self.outside, target_is_directory=True)
+        writers = {
+            "migration_plan.csv": plan._write_migration_plan_csv,
+            "needs_content_review.csv": plan._write_content_review_csv,
+            "excluded_media.csv": plan._write_excluded_media_csv,
+            "taxonomy_diff.yaml": plan._write_taxonomy_diff,
+        }
+        for name, writer in writers.items():
+            with self.subTest(name), self.assertRaises(OSError):
+                writer([], self.base / "linked" / name)
+        self.assertEqual(list(self.outside.iterdir()), [])
+
+        real = self.base / "real"
+        real.mkdir()
+        target = self.outside / "target.csv"
+        target.write_text("outside", encoding="utf-8")
+        (real / "migration_plan.csv").symlink_to(target)
+        with self.assertRaises(OSError):
+            plan._write_migration_plan_csv([], real / "migration_plan.csv")
+        self.assertEqual(target.read_text(encoding="utf-8"), "outside")
+
+        plan._write_content_review_csv([], real / "needs_content_review.csv")
+        self.assertEqual((real / "needs_content_review.csv").stat().st_mode & 0o777, 0o600)
+
+    def test_sync_log_refuses_symlinked_log_file(self) -> None:
+        """Sync logs are not written through a symlink."""
+        target = self.outside / "log.txt"
+        target.write_text("outside", encoding="utf-8")
+        (self.base / "sync.log").symlink_to(target)
+        with self.assertRaises(OSError):
+            sync._write_log(self.base / "sync.log", "content")
+        self.assertEqual(target.read_text(encoding="utf-8"), "outside")
+
+    def test_folder_bundle_with_symlink_is_not_copied(self) -> None:
+        """An opaque bundle containing a symlink is refused before any copy."""
+        secret = self.outside / "secret.txt"
+        secret.write_text("secret", encoding="utf-8")
+        bundle = self.base / "doc.asice"
+        (bundle / "META-INF").mkdir(parents=True)
+        (bundle / "mimetype").write_text("application/vnd.etsi.asic-e+zip", encoding="utf-8")
+        (bundle / "META-INF" / "leak.txt").symlink_to(secret)
+        dest = self.base / "vault" / "doc.asice"
+        dest.parent.mkdir()
+        with self.assertRaises(apply.fs_safe.UnsafePathError):
+            apply._copy_folder_bundle(bundle, dest)
+        self.assertFalse(dest.exists())
+
+        (bundle / "META-INF" / "leak.txt").unlink()
+        apply._copy_folder_bundle(bundle, dest)
+        self.assertTrue((dest / "mimetype").is_file())
 
 
 class RclonePasswordCommandTests(unittest.TestCase):

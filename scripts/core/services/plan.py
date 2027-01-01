@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import csv
 import json
 import logging
-import os
 import sqlite3
-import tempfile
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -271,62 +268,40 @@ def _assert_plan_invariants(records: list[db.FileRecord], document_extensions: l
 
 def _write_migration_plan_csv(records: list[db.FileRecord], path: Path) -> None:
     """Write the full migration plan CSV."""
-    common.ensure_parent_dir(path)
-    with path.open("w", newline="", encoding="utf-8") as fh:
-        writer = csv.writer(fh)
-        writer.writerow(_MIGRATION_PLAN_HEADER)
-        for record in records:
-            writer.writerow(
-                [
-                    record.id,
-                    record.source_id,
-                    record.source_path,
-                    record.target_rel_path,
-                    record.target_file_name,
-                    record.media_class,
-                    record.security_flag,
-                    record.classification_source,
-                    record.confidence,
-                    record.status,
-                ]
-            )
+    rows = [
+        [
+            record.id,
+            record.source_id,
+            record.source_path,
+            record.target_rel_path,
+            record.target_file_name,
+            record.media_class,
+            record.security_flag,
+            record.classification_source,
+            record.confidence,
+            record.status,
+        ]
+        for record in records
+    ]
+    fs_safe.write_csv_atomic(path, [_MIGRATION_PLAN_HEADER, *rows])
 
 
 def _write_content_review_csv(records: list[db.FileRecord], path: Path) -> None:
     """Write a local-only queue of opaque names without document text."""
-    common.ensure_parent_dir(path)
-    if path.is_symlink():
-        raise OSError(f"Refusing a symlink report destination: {path}")
-    fd, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    temporary = Path(temporary_name)
-    try:
-        with os.fdopen(fd, "w", newline="", encoding="utf-8") as handle:
-            fd = -1
-            writer = csv.writer(handle)
-            writer.writerow(["id", "status", "vault_path", "review_kind"])
-            for record in records:
-                if (
-                    record.status not in (FileStatus.APPLIED.value, FileStatus.PLANNED.value)
-                    or not record.target_rel_path
-                ):
-                    continue
-                name = record.target_file_name or record.file_name
-                if not naming.needs_content_review(name):
-                    continue
-                kind = (
-                    "signed_immutable"
-                    if record.is_signed_immutable or naming.is_signature_artifact(name)
-                    else ("bundle" if record.bundle_id is not None else "content_review")
-                )
-                writer.writerow([record.id, record.status, str(Path(record.target_rel_path) / name), kind])
-        if path.is_symlink():
-            raise OSError(f"Refusing a symlink report destination: {path}")
-        os.replace(temporary, path)
-    finally:
-        if fd != -1:
-            os.close(fd)
-        if temporary.exists():
-            temporary.unlink()
+    rows: list[list[object]] = [["id", "status", "vault_path", "review_kind"]]
+    for record in records:
+        if record.status not in (FileStatus.APPLIED.value, FileStatus.PLANNED.value) or not record.target_rel_path:
+            continue
+        name = record.target_file_name or record.file_name
+        if not naming.needs_content_review(name):
+            continue
+        kind = (
+            "signed_immutable"
+            if record.is_signed_immutable or naming.is_signature_artifact(name)
+            else ("bundle" if record.bundle_id is not None else "content_review")
+        )
+        rows.append([record.id, record.status, str(Path(record.target_rel_path) / name), kind])
+    fs_safe.write_csv_atomic(path, rows, private=True)
 
 
 def _needs_llm_candidates(records: list[db.FileRecord]) -> list[db.FileRecord]:
@@ -374,13 +349,12 @@ def _write_needs_llm_json(
 
 def _write_excluded_media_csv(records: list[db.FileRecord], path: Path) -> None:
     """Write the regular-media exclusion report."""
-    common.ensure_parent_dir(path)
-    with path.open("w", newline="", encoding="utf-8") as fh:
-        writer = csv.writer(fh)
-        writer.writerow(["source_path", "file_name", "reason"])
-        for record in records:
-            if record.classification_source == ClassificationSource.EXCLUDED_MEDIA.value:
-                writer.writerow([record.source_path, record.file_name, record.media_class])
+    rows = [
+        [record.source_path, record.file_name, record.media_class]
+        for record in records
+        if record.classification_source == ClassificationSource.EXCLUDED_MEDIA.value
+    ]
+    fs_safe.write_csv_atomic(path, [["source_path", "file_name", "reason"], *rows])
 
 
 def _write_taxonomy_diff(records: list[db.FileRecord], path: Path) -> None:

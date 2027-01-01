@@ -42,6 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `set-date --execute` restores the previous file timestamps when the index update fails.
 - `gdrive-audit` writes its CSV and HTML reports atomically without following symlinks.
 - Emptied-folder cleanup after a passport/content apply refuses symlinked former parents and symlinked README files.
+- `apply` refuses opaque folder bundles that contain symlinks and never follows links while copying them.
+- Plan CSV/YAML reports and sync logs are written atomically without following symlinks; `needs_content_review.csv` stays `0600`.
 - Validate recognition options, classification rules, and media filters before use, and report malformed configuration at the CLI.
 - Verify recognized and retried files against the current vault index and review manifest; AI retries also recheck `never_send_to_llm`.
 - Keep passport-review errors visible without applying those entries or moving them as part of a folder rename.

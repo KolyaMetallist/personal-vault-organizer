@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -112,7 +113,7 @@ def apply_plan(
                 continue
             fs_safe.ensure_directory_no_symlink(dest.parent)
             if _is_folder_bundle(row):
-                shutil.copytree(row.source_path, dest)
+                _copy_folder_bundle(Path(row.source_path), dest)
                 copied_ok = True
             else:
                 copied_ok = _copy_ordinary_file(row, dest, mode, stats.errors)
@@ -188,6 +189,27 @@ def _resolve_destination(
 def _is_folder_bundle(row: db.FileRecord) -> bool:
     """Check whether a planned row's source is a directory rather than a file."""
     return Path(row.source_path).is_dir()
+
+
+def _reject_symlinks_in_tree(root: Path) -> None:
+    """Refuse a directory tree that is, or contains, a symbolic link."""
+    if root.is_symlink():
+        raise fs_safe.UnsafePathError(f"Refusing a symlinked bundle: {root}")
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        for name in (*dirnames, *filenames):
+            if Path(dirpath, name).is_symlink():
+                raise fs_safe.UnsafePathError(f"Refusing a bundle that contains a symlink: {Path(dirpath, name)}")
+
+
+def _copy_folder_bundle(source: Path, dest: Path) -> None:
+    """Copy an opaque folder bundle without following or keeping any symbolic link."""
+    _reject_symlinks_in_tree(source)
+    shutil.copytree(source, dest, symlinks=True)
+    try:
+        _reject_symlinks_in_tree(dest)
+    except fs_safe.UnsafePathError:
+        shutil.rmtree(dest)
+        raise
 
 
 def _copy_ordinary_file(row: db.FileRecord, dest: Path, mode: str, notes: list[str]) -> bool:

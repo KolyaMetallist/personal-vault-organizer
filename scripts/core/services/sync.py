@@ -19,7 +19,7 @@ from scripts.core.domain.schemas import (
     SshSyncTarget,
     SyncTargetConfig,
 )
-from scripts.core.infra import common, db
+from scripts.core.infra import common, db, fs_safe
 
 _NAS_PROBE_TIMEOUT_SECONDS = 3.0
 _SYNC_TARGET_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
@@ -45,14 +45,12 @@ class SyncSafetyError(RuntimeError):
 
 def _log_path_for(target: str) -> Path:
     """Resolve and prepare the log file path for a sync target."""
-    path = common.report_path("sync_logs", f"{target}.log")
-    common.ensure_parent_dir(path)
-    return path
+    return common.report_path("sync_logs", f"{target}.log")
 
 
 def _write_log(log_path: Path, content: str) -> None:
     """Write text to a log file, replacing any previous run's output."""
-    log_path.write_text(content, encoding="utf-8")
+    fs_safe.write_text_atomic(log_path, content)
 
 
 def _skip(target: str, reason: str) -> SyncResult:

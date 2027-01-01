@@ -137,7 +137,7 @@ def load_yaml(path: Path) -> Any:
 
 
 def dump_yaml(data: dict, path: Path) -> None:
-    """Write `data` to `path` as YAML, creating parent directories as needed.
+    """Atomically write `data` to `path` as YAML without following symlinks.
 
     Args:
         data: Mapping to serialize.
@@ -147,9 +147,7 @@ def dump_yaml(data: dict, path: Path) -> None:
         VaultConfigError: If PyYAML is not installed.
     """
     _require_yaml()
-    ensure_parent_dir(path)
-    with path.open("w", encoding="utf-8") as fh:
-        yaml.safe_dump(data, fh, allow_unicode=True, sort_keys=False)
+    fs_safe.write_text_atomic(path, yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
 
 
 def ensure_config_dict(config: VaultConfigInput) -> dict[str, Any]:

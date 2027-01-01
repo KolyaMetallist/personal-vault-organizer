@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import ctypes
 import json
 import os
@@ -9,7 +10,7 @@ import secrets
 import stat
 import sys
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, TextIO
@@ -293,6 +294,21 @@ def write_text_atomic(path: Path, text: str) -> None:
     """
     with _atomic_text_writer(path, private=False) as handle:
         handle.write(text)
+
+
+def write_csv_atomic(path: Path, rows: Iterable[Sequence[object]], *, private: bool = False) -> None:
+    """Atomically write CSV rows without following symlinks in its path.
+
+    Args:
+        path: Destination file, which must not be a symlink.
+        rows: Rows to write, header included.
+        private: Create the file with `0600` permissions when True.
+
+    Raises:
+        OSError: If the destination is unsafe or atomic replacement fails.
+    """
+    with _atomic_text_writer(path, private=private) as handle:
+        csv.writer(handle).writerows(rows)
 
 
 def _existing_regular_mode(path: Path, parent_fd: int) -> int | None:
