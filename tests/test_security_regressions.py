@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shutil
 import subprocess
@@ -553,6 +554,45 @@ class GeneratedOutputSymlinkTests(unittest.TestCase):
         self.assertTrue((dest / "mimetype").is_file())
         self.assertEqual([item.name for item in dest.parent.iterdir()], ["doc.asice"])
         self.addCleanup((dest / "META-INF").chmod, 0o755)
+
+    def test_ordinary_file_copy_stages_verifies_and_publishes_exclusively(self) -> None:
+        """Ordinary copies reject concurrent destinations and leave nothing on hash mismatch."""
+        source = self.base / "source.txt"
+        source.write_bytes(b"real content")
+        digest = hashlib.sha256(b"real content").hexdigest()
+        dest_dir = self.base / "vault_files"
+        dest_dir.mkdir()
+        dest = dest_dir / "source.txt"
+        row = db.FileRecord(
+            source_id="work",
+            source_path=str(source),
+            file_name=source.name,
+            ext="txt",
+            size_bytes=len(b"real content"),
+            sha256=digest,
+        )
+
+        # Hash mismatch must leave neither `dest` nor any staging directory behind.
+        bad_row = db.FileRecord(**{**row.__dict__, "sha256": "0" * 64})
+        notes: list[str] = []
+        self.assertFalse(apply._copy_ordinary_file(bad_row, dest, "copy", notes))
+        self.assertTrue(any("integrity mismatch" in note for note in notes))
+        self.assertEqual(list(dest_dir.iterdir()), [])
+
+        # Concurrent file created at `dest` must survive both copy and clone modes.
+        dest.write_bytes(b"concurrent")
+        for mode in ("copy", "clone"):
+            with self.subTest(mode=mode):
+                with self.assertRaises(FileExistsError):
+                    apply._copy_ordinary_file(row, dest, mode, [])
+                self.assertEqual(dest.read_bytes(), b"concurrent")
+                self.assertEqual([item.name for item in dest_dir.iterdir()], ["source.txt"])
+
+        # Clean destination publishes the verified file and removes staging directory.
+        dest.unlink()
+        self.assertTrue(apply._copy_ordinary_file(row, dest, "copy", []))
+        self.assertEqual(dest.read_bytes(), b"real content")
+        self.assertEqual([item.name for item in dest_dir.iterdir()], ["source.txt"])
 
 
 class RclonePasswordCommandTests(unittest.TestCase):

@@ -330,40 +330,55 @@ def _copy_folder_bundle(source: Path, dest: Path) -> None:
 
 
 def _copy_ordinary_file(row: db.FileRecord, dest: Path, mode: str, notes: list[str]) -> bool:
-    """Copy one ordinary file via APFS clone or verified `shutil.copy2`."""
+    """Stage one ordinary file via APFS clone or verified copy, then move it to `dest` exclusively."""
     source = Path(row.source_path)
+    staging_dir = Path(tempfile.mkdtemp(prefix=".vault-copy-", dir=dest.parent))
+    staged = staging_dir / "file"
+    moved = False
     cloned = False
 
-    if mode == "clone" and common.is_same_volume(source, dest):
-        try:
-            result = subprocess.run(
-                ["cp", "-c", "-p", str(source), str(dest)],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            notes.append(f"NOTE: APFS clone failed for {row.source_path} ({exc}); falling back to a regular copy.")
-        else:
-            if result.returncode == 0:
-                cloned = True
-            else:
-                detail = result.stderr.strip() or "cp -c -p error"
-                notes.append(
-                    f"NOTE: APFS clone failed for {row.source_path} ({detail}); falling back to a regular copy."
+    try:
+        if mode == "clone" and common.is_same_volume(source, dest):
+            try:
+                result = subprocess.run(
+                    ["cp", "-c", "-p", str(source), str(staged)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
                 )
+            except (OSError, subprocess.SubprocessError) as exc:
+                notes.append(f"NOTE: APFS clone failed for {row.source_path} ({exc}); falling back to a regular copy.")
+            else:
+                if result.returncode == 0:
+                    cloned = True
+                else:
+                    detail = result.stderr.strip() or "cp -c -p error"
+                    notes.append(
+                        f"NOTE: APFS clone failed for {row.source_path} ({detail}); falling back to a regular copy."
+                    )
+            if not cloned:
+                with suppress(FileNotFoundError):
+                    staged.unlink()
 
-    if not cloned:
-        shutil.copy2(source, dest)
-        actual_sha256 = common.sha256_file(dest)
-        if actual_sha256 != row.sha256:
-            notes.append(
-                f"ERROR: integrity mismatch for {row.source_path} -> {dest}: "
-                f"expected sha256 {row.sha256}, got {actual_sha256}."
-            )
-            return False
+        if not cloned:
+            shutil.copy2(source, staged)
+            actual_sha256 = common.sha256_file(staged)
+            if actual_sha256 != row.sha256:
+                notes.append(
+                    f"ERROR: integrity mismatch for {row.source_path} -> {dest}: "
+                    f"expected sha256 {row.sha256}, got {actual_sha256}."
+                )
+                return False
 
-    return True
+        fs_safe.exclusive_move(staged, dest)
+        moved = True
+        return True
+    finally:
+        if not moved:
+            with suppress(FileNotFoundError):
+                staged.unlink()
+        with suppress(OSError):
+            staging_dir.rmdir()
 
 
 def _preserve_birthtime(dest: Path, created_at_orig: str | None) -> bool:
