@@ -718,7 +718,7 @@ def cmd_dial_usage(args: argparse.Namespace, config: common.VaultConfigInput) ->
         report = args.report
         if report is None:
             report = common.report_path("dial", f"dial_usage_{datetime.now():%Y%m%d_%H%M%S}.json")
-            common.ensure_parent_dir(report)
+            fs_safe.ensure_directory_no_symlink(report.parent)
         ok = dial_usage.create_snapshot(config, report)
         print(f"Report: {report}")
         return 0 if ok else 1

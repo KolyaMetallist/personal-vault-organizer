@@ -142,6 +142,25 @@ class DialUsageTests(unittest.TestCase):
         self.assertTrue(report.parent.is_dir())
         self.assertTrue(report.name.startswith("dial_usage_"))
 
+    def test_cli_refuses_symlinked_default_reports_directory(self) -> None:
+        """A symlinked `reports/` directory must fail before creating `dial/` outside the repo."""
+        outside = Path(self.tmp.name) / "outside"
+        outside.mkdir()
+        repo = Path(self.tmp.name) / "repo"
+        repo.mkdir()
+        (repo / "reports").symlink_to(outside, target_is_directory=True)
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(common, "load_config", return_value=self.config),
+            mock.patch.object(common, "get_repo_root", return_value=repo),
+            mock.patch.object(dial_usage, "create_snapshot") as create,
+            contextlib.redirect_stderr(stderr),
+        ):
+            self.assertEqual(cli.main(["dial-usage"]), 1)
+        create.assert_not_called()
+        self.assertFalse((outside / "dial").exists())
+        self.assertIn("dial-usage:", stderr.getvalue())
+
     def test_cli_rejects_invalid_vault_config_before_dispatch(self) -> None:
         config = {**self.config, "sources": "not-a-list"}
         stderr = io.StringIO()

@@ -113,12 +113,17 @@ class RecognitionConfig(BaseModel):
     use_rapidocr: bool = False
 
 
+def _validate_relative_posix_path(value: str, label: str) -> str:
+    """Require a safe relative POSIX path without traversal or control characters."""
+    if not value.strip() or any(ord(char) < 32 for char in value):
+        raise ValueError(f"{label} must be a non-empty relative POSIX path")
+    validate_relative_path(value, label=label)
+    return value
+
+
 def _validate_relative_target_root(value: str) -> str:
     """Require a safe relative POSIX subdirectory without traversal or control characters."""
-    if not value.strip() or any(ord(char) < 32 for char in value):
-        raise ValueError("target_root must be a non-empty relative POSIX path")
-    validate_relative_path(value, label="target_root")
-    return value
+    return _validate_relative_posix_path(value, "target_root")
 
 
 RelativeTargetRoot = Annotated[str, Field(min_length=1), AfterValidator(_validate_relative_target_root)]
@@ -254,6 +259,14 @@ class RuleCategory(BaseModel):
     media_class: str | None = None
     security_flag: SecurityFlag | None = None
     override_learned_route: StrictBool = False
+
+    @field_validator("target_rel_path")
+    @classmethod
+    def _validate_target_rel_path(cls, value: str | None) -> str | None:
+        """Require non-null rule destinations to be safe vault-relative POSIX paths."""
+        if value is None:
+            return None
+        return _validate_relative_posix_path(value, "target_rel_path")
 
 
 class RulesConfig(BaseModel):

@@ -343,6 +343,12 @@ class PlanSelfCheckTests(unittest.TestCase):
             for rules, media, expected in (
                 ('categories: "bad"\n', "{}", "Invalid rules.yaml"),
                 ("categories: [{patterns: [123]}]\n", "{}", "Invalid rules.yaml"),
+                ("categories: [{target_rel_path: '../outside'}]\n", "{}", "Invalid rules.yaml"),
+                ("categories: [{target_rel_path: '/abs/path'}]\n", "{}", "Invalid rules.yaml"),
+                ('categories: [{target_rel_path: "a\\\\b"}]\n', "{}", "Invalid rules.yaml"),
+                ("categories: [{target_rel_path: ''}]\n", "{}", "Invalid rules.yaml"),
+                ("categories: [{target_rel_path: '   '}]\n", "{}", "Invalid rules.yaml"),
+                ('categories: [{target_rel_path: "a\\nb"}]\n', "{}", "Invalid rules.yaml"),
                 ('never_send_to_llm: ["["]\n', "{}", "Invalid rules.yaml"),
                 ("false\n", "{}", "Invalid rules.yaml"),
                 ("categories: []\n", "regular_media_extensions: jpg\n", "Invalid media_filter.yaml"),
