@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import sqlite3
+import tempfile
 import unittest
+from pathlib import Path
 
 from scripts.core.infra import db
 
@@ -45,6 +47,50 @@ class DatabaseTransactionTests(unittest.TestCase):
         db.update_fields(self.conn, 1, status="applied")
         self.assertFalse(self.conn.in_transaction)
         self.assertEqual(self.conn.execute("SELECT status FROM files WHERE id = 1").fetchone()[0], "applied")
+
+
+class DatabaseConnectSafetyTests(unittest.TestCase):
+    """Verify `db.connect()` refuses symlinked parents, databases, and SQLite sidecars."""
+
+    def test_connect_refuses_symlinked_parents_and_existing_links(self) -> None:
+        """Missing or existing parent symlinks and linked DB/WAL files fail before SQLite opens."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            vault = root / "vault"
+            vault.mkdir()
+            outside = root / "outside"
+            outside.mkdir()
+            linked_meta = vault / "_META"
+            linked_meta.symlink_to(outside, target_is_directory=True)
+
+            with self.assertRaises(OSError):
+                db.connect(linked_meta / "vault.db")
+            with self.assertRaises(OSError):
+                db.connect(linked_meta / "nested" / "vault.db")
+            self.assertEqual(list(outside.iterdir()), [])
+
+            real_meta = vault / "real_meta"
+            real_meta.mkdir()
+            linked_db = real_meta / "vault.db"
+            linked_db.symlink_to(outside / "vault.db")
+            with self.assertRaises(OSError):
+                db.connect(linked_db)
+            self.assertFalse((outside / "vault.db").exists())
+
+            sidecar_db = real_meta / "sidecar.db"
+            linked_wal = real_meta / "sidecar.db-wal"
+            linked_wal.symlink_to(outside / "sidecar.db-wal")
+            with self.assertRaises(OSError):
+                db.connect(sidecar_db)
+            self.assertFalse(sidecar_db.exists())
+            self.assertFalse((outside / "sidecar.db-wal").exists())
+
+            valid_db = vault / "nested" / "meta" / "vault.db"
+            conn = db.connect(valid_db)
+            try:
+                self.assertTrue(valid_db.is_file())
+            finally:
+                conn.close()
 
 
 if __name__ == "__main__":

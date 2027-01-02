@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from scripts.core.domain.enums import FileStatus, SecurityFlag
+from scripts.core.infra import fs_safe
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS files (
@@ -110,8 +111,14 @@ def connect(db_path: Path) -> sqlite3.Connection:
     Returns:
         A connection with `row_factory` set to `sqlite3.Row` and the schema
         already applied.
+
+    Raises:
+        OSError: If a parent directory or existing database path is unsafe or a symlink.
     """
-    db_path.parent.mkdir(parents=True, exist_ok=True)
+    fs_safe.ensure_directory_no_symlink(db_path.parent)
+    for candidate in (db_path, Path(f"{db_path}-wal"), Path(f"{db_path}-shm"), Path(f"{db_path}-journal")):
+        with suppress(FileNotFoundError):
+            fs_safe.stat_regular_file_no_symlink(candidate)
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")

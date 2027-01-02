@@ -93,7 +93,11 @@ def cmd_init(_args: argparse.Namespace) -> int:
     usage = shutil.disk_usage(vault_root)
     print(f"Vault root: {vault_root} ({usage.free / 1e9:.1f} GB free)")
 
-    db.init_db(db_path)
+    try:
+        db.init_db(db_path)
+    except OSError as exc:
+        print(f"init: {exc}", file=sys.stderr)
+        return 1
     print(f"Database ready at {db_path}")
     return 0
 

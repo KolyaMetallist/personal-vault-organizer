@@ -130,7 +130,7 @@ def main(argv: list[str]) -> int:
     try:
         db_path = common.get_db_path(config)
         conn = db.connect(db_path)
-    except common.VaultConfigError as exc:
+    except (common.VaultConfigError, OSError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
 
