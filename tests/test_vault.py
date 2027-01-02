@@ -420,6 +420,28 @@ class RemoveTests(unittest.TestCase):
         self.assertEqual(row[0], "applied")
         self.assertIsNone(self.conn.execute("SELECT 1 FROM suppressed_content").fetchone())
 
+    def test_incomplete_restore_reports_hidden_recovery_path(self) -> None:
+        """When rollback cannot restore a hidden file, the error exposes its recovery path."""
+        def fail_with_concurrent_file(_conn: object) -> int:
+            self.vault_file.write_bytes(b"concurrent file")
+            raise sqlite3.OperationalError("disk I/O")
+
+        with (
+            patch.object(remove_mod.db, "suppress_deleted_content", side_effect=fail_with_concurrent_file),
+            self.assertRaises(remove_mod.RemoveError) as ctx,
+        ):
+            remove_mod.remove_file(self.conn, self.config, "Finance/receipt.pdf", execute=True)
+
+        message = str(ctx.exception)
+        self.assertIn("rollback was incomplete", message)
+        self.assertNotIn("left unchanged", message)
+        hidden = [p for p in self.folder.iterdir() if p.name.startswith(".receipt.pdf.pending-delete-")]
+        self.assertEqual(len(hidden), 1)
+        self.assertIn(str(self.vault_file), message)
+        self.assertIn(str(hidden[0]), message)
+        self.assertEqual(hidden[0].read_bytes(), b"receipt bytes")
+        self.assertEqual(self.vault_file.read_bytes(), b"concurrent file")
+
     def test_refuses_traversal_meta_and_unindexed(self) -> None:
         (self.vault / "_META").mkdir()
         (self.vault / "_META" / "vault.db").write_bytes(b"db")

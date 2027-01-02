@@ -329,6 +329,10 @@ def apply_review(conn: sqlite3.Connection, config: common.VaultConfigInput, repo
         raise DuplicateError(
             f"Index updated, but some files were not fully removed; delete them manually: {exc}"
         ) from exc
+    except fs_safe.DeferredRestoreError as exc:
+        raise DuplicateError(
+            f"Deletion failed and rollback was incomplete; recover the original file(s) from the hidden path(s): {exc}"
+        ) from exc
     except (OSError, RuntimeError, sqlite3.Error) as exc:
         raise DuplicateError(f"Deletion failed; files and index were left unchanged: {exc}") from exc
     return len(removals)

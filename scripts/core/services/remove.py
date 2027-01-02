@@ -115,6 +115,10 @@ def remove_file(
             suppressed_additional = db.suppress_deleted_content(conn)
     except fs_safe.PendingDeletionError as exc:
         raise RemoveError(f"Index updated, but the file was not fully removed; delete it manually: {exc}") from exc
+    except fs_safe.DeferredRestoreError as exc:
+        raise RemoveError(
+            f"Removal failed and rollback was incomplete; recover the original file(s) from the hidden path(s): {exc}"
+        ) from exc
     except (OSError, RuntimeError, sqlite3.Error) as exc:
         raise RemoveError(f"Removal failed; the file and index were left unchanged: {exc}") from exc
 

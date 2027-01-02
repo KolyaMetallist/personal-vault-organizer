@@ -115,6 +115,35 @@ class VaultDuplicatesTests(unittest.TestCase):
         self.assertEqual(remaining, ["99_QUARANTINE/scan.pdf", "A/2024-01-01_Doc.pdf", "B/copy.pdf"])
         self.assertEqual({r.status for r in db.iter_all(self.conn)}, {"applied"})
 
+    def test_incomplete_restore_reports_hidden_recovery_path(self) -> None:
+        """A concurrent file blocking rollback surfaces the hidden path instead of claiming no change."""
+        self._place("A/2024-01-01_Doc.pdf", b"same")
+        self._place("99_QUARANTINE/scan.pdf", b"same")
+        self._place("B/copy.pdf", b"same")
+        blocked = self.vault / "99_QUARANTINE/scan.pdf"
+        vault_duplicates.create_review(self.conn, self.config, self.report)
+
+        def fail_with_concurrent_file(_conn: object) -> int:
+            blocked.write_bytes(b"concurrent file")
+            raise sqlite3.OperationalError("disk I/O")
+
+        with (
+            patch.object(vault_duplicates.db, "suppress_deleted_content", side_effect=fail_with_concurrent_file),
+            self.assertRaises(vault_duplicates.DuplicateError) as ctx,
+        ):
+            vault_duplicates.apply_review(self.conn, self.config, self.report)
+
+        message = str(ctx.exception)
+        self.assertIn("rollback was incomplete", message)
+        self.assertNotIn("left unchanged", message)
+        hidden = [p for p in blocked.parent.iterdir() if p.name.startswith(".scan.pdf.pending-delete-")]
+        self.assertEqual(len(hidden), 1)
+        self.assertIn(str(blocked), message)
+        self.assertIn(str(hidden[0]), message)
+        self.assertEqual(hidden[0].read_bytes(), b"same")
+        self.assertEqual(blocked.read_bytes(), b"concurrent file")
+        self.assertEqual((self.vault / "B/copy.pdf").read_bytes(), b"same")
+
     def test_signed_copy_is_kept_and_directory_units_are_skipped(self) -> None:
         self._place("A/plain.pdf", b"same")
         self._place("Z/signed.pdf", b"same", signed=True)

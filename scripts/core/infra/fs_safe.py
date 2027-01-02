@@ -431,6 +431,19 @@ class PendingDeletionError(OSError):
         super().__init__(f"Could not delete hidden file(s) {', '.join(map(str, leftovers))}: {details}")
 
 
+class DeferredRestoreError(OSError):
+    """A block inside `deferred_unlink` failed and one or more hidden files could not be restored."""
+
+    def __init__(self, original_error: BaseException, unrestored: list[tuple[Path, Path, BaseException]]) -> None:
+        self.original_error = original_error
+        self.unrestored = unrestored
+        details = "; ".join(
+            f"restore {original} from {hidden} failed ({restore_exc})"
+            for original, hidden, restore_exc in unrestored
+        )
+        super().__init__(f"{original_error}; incomplete rollback: {details}")
+
+
 @contextmanager
 def deferred_unlink(paths: list[Path]) -> Iterator[None]:
     """Hide files during a block, delete them after success, and restore them on failure.
@@ -445,6 +458,7 @@ def deferred_unlink(paths: list[Path]) -> Iterator[None]:
         Nothing; run the commit step inside the block.
 
     Raises:
+        DeferredRestoreError: If the block failed and one or more hidden files could not be restored.
         PendingDeletionError: If the block succeeded but a hidden file could not be unlinked.
     """
     staged: list[tuple[Path, Path]] = []
@@ -455,11 +469,14 @@ def deferred_unlink(paths: list[Path]) -> Iterator[None]:
             staged.append((path, hidden))
         yield
     except BaseException as exc:
+        unrestored: list[tuple[Path, Path, BaseException]] = []
         for original, hidden in reversed(staged):
             try:
                 exclusive_move(hidden, original)
             except (OSError, RuntimeError) as restore_exc:
-                exc.add_note(f"Could not restore {original} from {hidden}: {restore_exc}")
+                unrestored.append((original, hidden, restore_exc))
+        if unrestored:
+            raise DeferredRestoreError(exc, unrestored) from exc
         raise
     leftovers: list[Path] = []
     errors: list[OSError] = []
