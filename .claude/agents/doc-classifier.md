@@ -1,6 +1,6 @@
 ---
 name: doc-classifier
-description: Use this agent to classify the already-filtered tail of reports/plan/needs_llm.json (file name, old path, up to 1000 characters of extracted text). It replies with strict JSON only (id, suggested_target_rel_path, suggested_category, confidence, rationale) and performs no file operations. It never sees files flagged never_send_to_llm - those are removed before this file is written.
+description: Fallback read-only classifier for unresolved `reports/plan/needs_llm.json` or `needs_agent_review` entries. Replies with strict JSON only matching `ClassificationSuggestion` and never sees `never_send_to_llm` files.
 tools: Read, Grep, Glob
 ---
 

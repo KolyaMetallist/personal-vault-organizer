@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `--json` machine-readable output flag on `vault plan` and `vault status` for harness/agent integrations.
+- Layered package layout under `scripts/core/`: `domain/` (pure `StrEnum` types, Pydantic v2 schemas, naming, and classification), `infra/` (`fs_safe`, `db` repository and transaction helpers, `common`, `ai/` clients), `services/` (use-case workflows), and `cli/` (`parser`, `commands`, `__init__`), while preserving backward-compatible alias shims at the legacy `scripts/core/*.py` paths.
+- Pydantic v2 validation schemas (`scripts/core/domain/schemas.py`) for `config.local.yaml` (`VaultConfig`), `rules.yaml`, `media_filter.yaml`, `routes/*.yaml`, review/recovery JSON reports, discriminated `sync_targets`, and AI batch suggestions.
+- Typed `VaultConfigInput` (`VaultConfig | dict[str, Any]`) support across public infra, AI, CLI, and service signatures, plus `common.load_vault_config()` and `common.ensure_config_dict()`.
+- Extracted the former `plan._self_check()` into `tests/test_plan_self_check.py`.
+- Added `uv.lock`, Ruff configuration (`[tool.ruff]`) in `pyproject.toml`, and `uv` support in `scripts/shortcuts/00_setup.command`.
+
+### Changed
+- Raised supported Python range from `>=3.11,<3.14` to `>=3.11,<3.15` (Python 3.14 verified across all direct and recognition dependencies; Python 3.15 remains blocked by `onnxruntime`).
+- Replaced scattered `os.open` (`0600`), Unicode `_nfc`, and relative-path/symlink checks with `scripts/core/infra/fs_safe.py` (using `O_NOFOLLOW`, `O_EXCL`, and atomic replacement).
+- Consolidated direct SQL queries into `scripts/core/infra/db.py` with column allowlisting in `update_fields` and a `transaction()` context manager (keeping explicit commit-outside-rollback handling in `signed_move.py`).
+- Decomposed `passport_review.apply_review` and `signed_move.apply_review` into focused validation, planning, and execution helpers; moved `run_content_recognition` out of `cli` into `services/recognize.py` and extracted `_refresh_vault_docs` in `cli/commands.py`.
+- Introduced `match`/`case` dispatch in `ai_provider`, `plan`, `recognize`, and `sync`, and converted the OCR fallback cascade in `recognize.py` into an ordered stage loop.
+- Updated `README.md` badges (Python `3.11–3.14`, `uv`, `Ruff`, `pytest`, `Pydantic`), project structure tree, testing instructions, and `CONTRIBUTING.md`.
+- Replaced remaining `print()` calls in `scripts/core/services/` (`plan`, `gdrive_audit`) and `scripts/core/infra/ai/dial_usage.py` with structured `warnings` fields and `logging`, emitting warnings in `cli/commands.py`.
+- Refreshed all four canonical agent definitions under `.agents/agents/` (plus `.claude/agents/` and `.github/agents/` adapter descriptions) and updated `vault-scan`, `vault-apply`, and `vault-sync` skills to reflect current protections, `ClassificationSuggestion`, `folder_aliases`/`learned` routes, README marker safety, `--json` output, and optional `safety-reviewer` pre-flight audits.
+
+### Fixed
+- Reject `content-apply` when eligible files were added to or removed from a folder that the review keeps in place.
+- Read private manifests without following symlinks in their paths, and require `0600` permissions when applying a missing-file review.
+- Validate legacy Drive download and export destinations, including native export sidecars, before writing or setting timestamps.
+- Keep the SQLite index, migration copies, and generated documentation inside the vault by validating paths and rejecting symlinked destinations.
+- Limit Drive imports to validated listing entries and reject symlinked inbox paths before copying or verifying files.
+- Write `needs_llm.json` atomically with private `0600` permissions and refuse symlinked report paths.
+- Print `vault plan` DIAL warnings once through the CLI instead of also logging them to stderr, keeping `--json` stderr clean.
+- Read `content-plan` review and recognition reports only as private `0600` files without symlinks, and reject route folders that escape the vault or use hidden/reserved segments.
+- Keep AI batch suggestions only when their strict integer IDs match the requested items one-to-one.
+- `remove --execute` and `duplicates --execute` hide files first and delete them only after the index commits, restoring them if the index update fails.
+- Match index records stored at the vault root (`target_rel_path: "."`) in `remove` and `duplicates`, so root-level protected files and directory units keep their index checks.
+- `set-date` rejects paths with symlinked parent directories, including links that point back into the vault.
+- Validate the nested group and cluster fields of `duplicates` reports, so malformed reviewed reports are rejected instead of raising a traceback.
+- Route `renames` descriptions must be a single visible name component, so `content-plan` can no longer emit path-traversing names.
+- `set-date --execute` restores the previous file timestamps when the index update fails.
+- `gdrive-audit` writes its CSV and HTML reports atomically without following symlinks.
+- Emptied-folder cleanup after a passport/content apply refuses symlinked former parents and symlinked README files.
+- `apply` refuses opaque folder bundles that contain symlinks and never follows links while copying them.
+- Plan CSV/YAML reports and sync logs are written atomically without following symlinks; `needs_content_review.csv` stays `0600`.
+- Validate recognition options, classification rules, and media filters before use, and report malformed configuration at the CLI.
+- Verify recognized and retried files against the current vault index and review manifest; AI retries also recheck `never_send_to_llm`.
+- Keep passport-review errors visible without applying those entries or moving them as part of a folder rename.
+- Removed cross-module accesses to private `ai_provider` symbols from `dial_api` and `dial_usage`.
+- Added `.ruff_cache/` to `.gitignore`.
+
 ## [0.4.2] - 2026-12-30
 
 ### Added

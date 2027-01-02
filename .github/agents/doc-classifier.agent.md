@@ -1,6 +1,6 @@
 ---
 name: doc-classifier
-description: Read-only agent that classifies the already-filtered tail of reports/plan/needs_llm.json and replies with strict JSON only (id, suggested_target_rel_path, suggested_category, confidence, rationale). Never sees never_send_to_llm files. Never edits, deletes, moves, or renames any file.
+description: Fallback read-only classifier for unresolved `reports/plan/needs_llm.json` or `needs_agent_review` entries. Replies with strict JSON only matching `ClassificationSuggestion` and never sees `never_send_to_llm` files.
 tools: ["read", "search"]
 ---
 

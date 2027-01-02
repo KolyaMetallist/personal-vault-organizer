@@ -142,6 +142,46 @@ class PassportReviewTests(unittest.TestCase):
         recognize.assert_called_once_with([unknown])
         self.assertEqual(counts, (2, 0, 2))
 
+    def test_apply_leaves_ocr_errors_and_unindexed_files_untouched(self) -> None:
+        """Only successful entries are renamed and included in the applied mapping."""
+        good = self.folder / "IMG_1.jpg"
+        unreadable = self.folder / "IMG_2.jpg"
+        unindexed = self.folder / "note.txt"
+        for path in (good, unreadable, unindexed):
+            path.write_bytes(path.name.encode())
+        self._record(good)
+        self._record(unreadable)
+        records = {record.file_name: record.id for record in db.iter_all(self.conn)}
+        report = self.base / "review.json"
+        result = [
+            {"path": str(good), "pages": [{"kind": "identity_page"}]},
+            {"path": str(unreadable), "error": "Could not read image"},
+        ]
+        with patch.object(passport_review, "_recognize", return_value=result):
+            self.assertEqual(passport_review.create_review(self.conn, self.config, "identity/passport", report), (3, 1, 2))
+        data = json.loads(report.read_text())
+        self.assertEqual(data["entries"][1]["error"], "Could not read image")
+        self.assertIsNone(data["entries"][2]["record_id"])
+        self.assertEqual(passport_review.apply_review(self.conn, self.config, report, execute=True), (1, 0))
+        self.assertTrue(unindexed.is_file())
+        self.assertTrue(unreadable.is_file())
+        self.assertEqual(db.get_by_id(self.conn, records[unreadable.name]).target_file_name, unreadable.name)
+        applied = json.loads((self.base / "review-applied.json").read_text())
+        self.assertEqual([entry["record_id"] for entry in applied["entries"]], [records[good.name]])
+
+    def test_apply_refuses_folder_rename_that_would_move_review_errors(self) -> None:
+        """A folder rename cannot bypass the per-file error guard."""
+        path = self.folder / "unsupported.txt"
+        path.write_bytes(b"untouched")
+        report = self.base / "review.json"
+        passport_review.create_review(self.conn, self.config, "identity/passport", report)
+        data = json.loads(report.read_text())
+        data["folders"][0]["suggested_folder_name"] = "New_name"
+        report.write_text(json.dumps(data))
+        with self.assertRaisesRegex(passport_review.PassportReviewError, "file with a review error"):
+            passport_review.apply_review(self.conn, self.config, report, execute=True)
+        self.assertEqual(path.read_bytes(), b"untouched")
+
     def test_content_review_excludes_legacy_unmarked_signed_adoc(self) -> None:
         """ADOC archives are excluded even when an older index did not flag them."""
         signed = self.folder / "signed.adoc"
@@ -775,23 +815,40 @@ class PassportReviewTests(unittest.TestCase):
         for entry in manifest["entries"]:
             entry["suggested_folder"] = "identity/correspondence"
         review.write_text(json.dumps(manifest))
-        original_rename = Path.rename
+        original_move = passport_review.fs_safe.exclusive_move
         failed = False
 
-        def fail_second_destination(source: Path, destination: Path) -> Path:
+        def fail_second_destination(source: Path, destination: Path) -> None:
             nonlocal failed
             if not failed and destination.parent.name == "correspondence" and destination.suffix == ".pdf":
                 failed = True
                 raise OSError("simulated failure")
-            return original_rename(source, destination)
+            original_move(source, destination)
 
-        with patch.object(Path, "rename", autospec=True, side_effect=fail_second_destination):
+        with patch.object(passport_review.fs_safe, "exclusive_move", side_effect=fail_second_destination):
             with self.assertRaisesRegex(passport_review.PassportReviewError, "rolled back"):
                 passport_review.apply_review(self.conn, self.config, review, execute=True)
         self.assertTrue(failed)
         self.assertTrue(all(path.is_file() for path in paths))
         self.assertFalse((self.vault / "identity" / "correspondence").exists())
         self.assertTrue(all(record.target_rel_path == "identity/passport" for record in db.iter_all(self.conn)))
+
+    def test_content_review_rejects_eligible_files_added_after_review(self) -> None:
+        """Apply refuses a stale manifest when an eligible file appeared in an unchanged folder."""
+        paths = self._document_pair()
+        review = self.base / "stale.json"
+        passport_review.create_review(self.conn, self.config, "identity/passport", review, content_review=True)
+        manifest = json.loads(review.read_text())
+        for entry in manifest["entries"]:
+            entry["suggested_folder"] = "identity/correspondence"
+        review.write_text(json.dumps(manifest))
+        extra = self.vault / "identity" / "passport" / "2024-02-03_Extra.pdf"
+        extra.write_bytes(b"extra")
+        (self.base / "originals" / extra.name).write_bytes(b"extra")
+        self._record(extra)
+        with self.assertRaisesRegex(passport_review.PassportReviewError, "changed since review"):
+            passport_review.apply_review(self.conn, self.config, review, execute=True)
+        self.assertTrue(all(path.is_file() for path in paths))
 
     def test_document_pair_rechecks_index_before_moving(self) -> None:
         """A pair that becomes signed or changes under the write lock is never moved."""
@@ -808,11 +865,43 @@ class PassportReviewTests(unittest.TestCase):
             passport_review.apply_review(self.conn, self.config, review, execute=True)
         db.update_fields(self.conn, record.id, is_signed_immutable=False)
         pairs = passport_review._movable_document_pairs(self.conn)
-        with patch.object(passport_review, "_movable_document_pairs", side_effect=[pairs, {}]):
+        with patch.object(passport_review, "_movable_document_pairs", side_effect=[pairs, pairs, {}]):
             with self.assertRaisesRegex(passport_review.PassportReviewError, "changed during apply"):
                 passport_review.apply_review(self.conn, self.config, review, execute=True)
         self.assertTrue(all(path.is_file() for path in paths))
         self.assertTrue(all(record.target_rel_path == "identity/passport" for record in db.iter_all(self.conn)))
+
+    def test_emptied_folder_cleanup_does_not_follow_symlinked_parent(self) -> None:
+        """Cleanup leaves a generated README behind a symlinked former parent untouched."""
+        outside = self.base / "outside"
+        (outside / "nested").mkdir(parents=True)
+        readme = outside / "nested" / "README.md"
+        readme.write_text("Auto-generated by `./bin/vault docs`.\n", encoding="utf-8")
+        (self.vault / "linked").symlink_to(outside, target_is_directory=True)
+        passport_review._remove_emptied_folder(self.vault, self.vault / "linked" / "nested")
+        self.assertTrue(readme.is_file())
+
+    def test_generated_docs_refuse_symlinked_directories_and_files(self) -> None:
+        """Refreshing documentation leaves files outside the vault unchanged."""
+        copy = self.folder / "scan.pdf"
+        copy.write_bytes(b"scan")
+        self._record(copy)
+        outside = self.base / "outside"
+        outside.mkdir()
+        readme = outside / "README.md"
+        readme.write_text("outside README")
+        self.folder.rename(self.base / "original-folder")
+        self.folder.symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(OSError):
+            catalog.generate_readmes(self.conn, self.config)
+        self.assertEqual(readme.read_text(), "outside README")
+
+        outside_catalog = outside / "catalog.html"
+        outside_catalog.write_text("outside catalog")
+        (self.vault / "00_CATALOG_INDEX.html").symlink_to(outside_catalog)
+        with self.assertRaises(OSError):
+            catalog.generate_catalog_index(self.conn, self.config)
+        self.assertEqual(outside_catalog.read_text(), "outside catalog")
 
     def test_recovery_only_restores_hash_verified_catalog_paths(self) -> None:
         """A stale plan can be repaired without letting evidence bypass hash checks."""
@@ -838,6 +927,33 @@ class PassportReviewTests(unittest.TestCase):
         self.assertEqual(db.get_by_id(self.conn, record.id).target_file_name, "Old_name.txt")
         self.assertEqual(index_recovery.recover(self.conn, self.config, snapshot, mapping, execute=True), 1)
         self.assertEqual(db.get_by_id(self.conn, record.id).target_file_name, copy.name)
+
+    def test_apply_uses_exclusive_move_and_rejects_concurrent_destination(self) -> None:
+        """A file created concurrently at the destination is preserved and triggers rollback."""
+        original = self.folder / "2024-02-03_IMG_1234.txt"
+        original.write_bytes(b"original content")
+        self._record(original)
+        review = self.base / "concurrent.json"
+        passport_review.create_review(self.conn, self.config, "identity/passport", review, content_review=True)
+        manifest = json.loads(review.read_text())
+        target = self.folder / "2024-02-03_Renamed.txt"
+        manifest["entries"][0]["suggested_file_name"] = target.name
+        review.write_text(json.dumps(manifest))
+
+        real_move = passport_review.fs_safe.exclusive_move
+
+        def race_destination(src: Path, dst: Path) -> None:
+            if dst == target:
+                dst.write_bytes(b"concurrent file")
+            real_move(src, dst)
+
+        with (
+            patch.object(passport_review.fs_safe, "exclusive_move", side_effect=race_destination),
+            self.assertRaisesRegex(passport_review.PassportReviewError, "Rename destination appeared during apply"),
+        ):
+            passport_review.apply_review(self.conn, self.config, review, execute=True)
+        self.assertEqual(target.read_bytes(), b"concurrent file")
+        self.assertEqual(original.read_bytes(), b"original content")
 
     def test_regular_apply_refuses_to_overwrite_existing_copy(self) -> None:
         """A stale or conflicting plan leaves existing bytes and row status untouched."""

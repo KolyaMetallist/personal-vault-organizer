@@ -1,6 +1,6 @@
 ---
 name: safety-reviewer
-description: Read-only pre-flight audit of reports/plan/migration_plan.csv and the vault database before a real (--execute) apply or sync. Checks signed-bundle integrity, never_send_to_llm leakage, and never_sync_to_onedrive placement, and reports pass/fail findings. Never edits, deletes, moves, or renames any file.
+description: Read-only pre-flight audit before `--execute` apply, sync, or reviewed vault mutations. Checks protected bundles/opaque folders, tombstoned content, destination uniqueness, `never_send_to_llm` leakage, sync `exclude_rules`, and clarity; returns structured PASS/FAIL findings without modifying anything.
 tools: ["read", "search"]
 ---
 

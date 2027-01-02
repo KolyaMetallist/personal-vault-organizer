@@ -32,6 +32,10 @@ Every `.command` shortcut in `scripts/shortcuts/` is a thin wrapper around
 ./bin/vault status
 ```
 
+Set `db_path` in `config/config.local.yaml` to a path relative to `vault_root`
+(default `_META/vault.db`). The index path cannot use parent traversal or
+symlinked components inside the vault.
+
 The `ext250` sync target checks file contents and does not preserve POSIX
 permission bits, which avoids false re-transfers on external filesystems such
 as ExFAT.
@@ -67,8 +71,9 @@ Place incoming documents in `~/Downloads` or `<vault_root>/00_INBOX`, then:
 `intake` scans the configured inbox paths, updates the index and rebuilds the
 plan; it does not copy files to their final destinations. `apply` copies the
 reviewed planned files, without removing originals, and `docs` refreshes the
-folder READMEs and catalog. Media filters can exclude files; inspect the plan
-and excluded-media report before retiring originals. Applied vault copies
+folder READMEs and catalog. Both refuse symlinked vault destinations. The
+`needs_llm.json` queue is written privately (`0600`). Media filters can exclude
+files; inspect the plan and excluded-media report before retiring originals. Applied vault copies
 should be moved or renamed through the review/apply commands, not manually.
 Files dropped straight into a final category are not automatically indexed.
 
@@ -102,15 +107,17 @@ use `gdrive-import`, then run intake only on the imported folder:
 ./bin/vault intake --path "<vault_root>/00_INBOX/gdrive_import_<date>"
 ```
 
-The import never overwrites existing files, checks size and MD5 of regular
-files, and writes a private ledger to `reports/gdrive_import/`. Preserve the
-originals until every item is accounted for; shortcuts, versions and sharing
+The import copies only files from the validated Drive listing, refuses
+symlinked local destinations, checks size and MD5 of regular files, and writes
+a private ledger to `reports/gdrive_import/`. Existing files are not copied
+over. Preserve the originals until every item is accounted for; shortcuts, versions and sharing
 need separate review. If a vault file still has a wrong date, fix it with
 `./bin/vault set-date --path RELATIVE_PATH --date ISO` (dry-run, then
 `--execute`), which also updates the index.
 The older `<vault_root>/00_Inbox_Staging/from_gdrive_legacy` path is a separate,
 optional staging location used by `gdrive-audit --download-unique`; it is not
-created until needed. Exported Google Docs, Sheets and Slides get the
+created until needed. The audit skips unsafe listing names and symlinked
+staging paths, exports, or sidecars. Exported Google Docs, Sheets and Slides get the
 document's Drive modification date as their modification and creation date, so
 `scan` records the real document date rather than the export time; `gdrive-import`
 does the same. A raw Drive API export does not keep the date.
@@ -182,11 +189,16 @@ The typical cycle is review → plan → dry-run → execute:
   vision when configured. Use `--ai` / `--no-ai` to override the AI setting.
 - **`content-review --report <review.json> --retry-ai`** re-sends only items of
   `<review>-recognition.json` whose AI call failed (for example on HTTP 429),
-  one at a time; no new review is created.
+  one at a time. Keep the original private review report: retry checks it
+  against the current vault index and refuses stale files or files now blocked
+  by `never_send_to_llm`. No new review is created.
 - **`content-plan`** fills `suggested_folder`, `suggested_file_name` and
   `document_date` from a declarative routes file instead of a one-off script. See
   [`config/routes.example.yaml`](../config/routes.example.yaml); keep personal route
   files in the git-ignored `config/routes/`. You can also edit the report by hand.
+  Route folders must be vault-relative without `..` or hidden/`_`-prefixed
+  segments. The review report and the optional `--recognition` report must be
+  `0600` files in a directory path without symlinks.
 - **`content-apply`** can move a file to another folder (for example out of
   quarantine). New files from the same source folder then follow that decision
   when all applied standalone files from that folder share the destination.
@@ -217,6 +229,8 @@ the full procedure.
 - Apply checks report privacy, hashes, paths and index records, writes a private
   `-applied.json` mapping, and regenerates README files, the catalog and
   `reports/plan/migration_plan.csv`. If regeneration fails, run `./bin/vault docs`.
+- Apply leaves entries with review errors untouched. It refuses a folder rename
+  if that rename would also move a skipped file.
 
 See the [passport-review skill](../.agents/skills/vault-passport-review/SKILL.md).
 
@@ -274,6 +288,7 @@ member has an exact SHA-256 match outside it.
 ```
 
 - Check every entry: a missing file may have been moved or be temporarily unavailable.
+- Keep the review file at mode `0600` in a directory path without symlinks.
 - Execution rechecks the report, records content-based tombstones and suppresses
   pending or later scanned copies with the same SHA-256, including bundle partners.
 - Missing opaque folder bundles, unavailable directories and incomplete applied
@@ -309,7 +324,10 @@ resized `_Large` copies). `duplicates` reviews the vault itself:
   removed.
 - `--execute` re-hashes every listed path, refuses changed content, deletes the
   `remove` paths and records the same content tombstones as `reconcile-missing`,
-  so later scans do not bring the copies back. There is no undo.
+  so later scans do not bring the copies back. Files are first renamed to hidden
+  `.<name>.pending-delete-*` siblings and deleted only after the index commits;
+  if the index update fails they are restored. If the final delete fails, the
+  error lists the hidden files to remove by hand. There is no undo.
 
 ## Retire migrated sources
 

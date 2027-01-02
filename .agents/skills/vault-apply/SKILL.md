@@ -10,9 +10,12 @@ Run this workflow with the `Bash` tool from the repository root:
    many files it would apply, in what mode, how many duplicates it would skip, and how
    many bytes it would copy or clone - without writing anything under the vault root.
 2. Show that dry-run summary to the user in plain language, and explicitly ask them to
-   confirm before proceeding. If anything in the summary looks wrong (errors, an
-   unexpectedly large file count, and so on), stop and raise it instead of asking to
-   proceed.
+   confirm before proceeding. For larger or sensitive batches, optionally run the
+   read-only `safety-reviewer` agent first (passing `./bin/vault status --json`
+   alongside `reports/plan/migration_plan.csv` and `reports/plan/needs_llm.json`).
+   If anything in the summary or audit looks wrong (errors, a `BLOCKING` finding,
+   an unexpectedly large file count, and so on), stop and raise it instead of asking
+   to proceed.
 3. Only after the user explicitly confirms in the chat, re-run the exact same command
    with `--execute` added (same `--mode` as the dry-run). This performs the real copy
    or APFS clone, preserving the original `birthtime`/`mtime`. It never deletes or

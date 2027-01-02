@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shutil
 import subprocess
@@ -11,7 +12,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from pydantic import ValidationError
+
 from scripts.core import cli, common, db, plan, sync
+from scripts.core.domain.schemas import MountSyncTarget, RcloneSyncTarget, SshSyncTarget, VaultConfig
+from scripts.core.services import apply
 
 
 class PlanSecurityRegressionTests(unittest.TestCase):
@@ -419,6 +424,175 @@ class SyncSecurityRegressionTests(unittest.TestCase):
         self.assertIn("--checksum", cmd)
         self.assertIn("--no-perms", cmd)
         self.assertIn("--dry-run", cmd)
+
+    def test_relative_target_root_rejects_unsafe_paths_and_keeps_ssh_absolute(self) -> None:
+        """Schema validation and sync dispatch reject unsafe relative target_root values."""
+        mount_path = self.root / "external"
+        mount_path.mkdir()
+        unsafe_values = (
+            "/abs/path",
+            "/",
+            "../escape",
+            "a/../b",
+            "..",
+            ".",
+            "./vault",
+            "a/./b",
+            "a/",
+            "a//b",
+            r"a\b",
+            "   ",
+            "vault\nother",
+            "vault\x00other",
+        )
+        targets = (
+            ("gdrive", {"rclone_remote": "remote"}, RcloneSyncTarget),
+            ("ext250", {"mount_path": str(mount_path)}, MountSyncTarget),
+        )
+        for target_name, base_cfg, model_cls in targets:
+            for valid_root in ("My Drive/PersonalVault_v1", "LABS"):
+                parsed = model_cls.model_validate({**base_cfg, "target_root": valid_root})
+                self.assertEqual(parsed.target_root, valid_root)
+
+            for bad_root in unsafe_values:
+                raw_target = {**base_cfg, "target_root": bad_root}
+                with self.subTest(target=target_name, target_root=bad_root):
+                    with self.assertRaises(ValidationError):
+                        model_cls.model_validate(raw_target)
+                    with self.assertRaises(ValidationError):
+                        VaultConfig(vault_root=str(self.root), sync_targets={target_name: raw_target})
+                    config = {**self.config, "sync_targets": {target_name: raw_target}}
+                    with (
+                        patch.object(sync, "_log_path_for", return_value=self.root / "sync.log"),
+                        patch.object(sync, "_run_sync_command") as run,
+                    ):
+                        result = sync.sync_target(config, target_name)
+                    self.assertIsNotNone(result.skipped_reason)
+                    run.assert_not_called()
+
+        ssh = SshSyncTarget(host="nas.example.lan", port=22, user="backup", remote_path="/volume1/Backups/Vault")
+        self.assertEqual(ssh.remote_path, "/volume1/Backups/Vault")
+
+
+class GeneratedOutputSymlinkTests(unittest.TestCase):
+    """Generated reports and copied bundles never follow symbolic links."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name)
+        self.outside = self.base / "outside"
+        self.outside.mkdir()
+
+    def test_plan_reports_refuse_symlinked_directory_and_file(self) -> None:
+        """Plan CSV/YAML writers reject a symlinked report directory or destination file."""
+        (self.base / "linked").symlink_to(self.outside, target_is_directory=True)
+        writers = {
+            "migration_plan.csv": plan._write_migration_plan_csv,
+            "needs_content_review.csv": plan._write_content_review_csv,
+            "excluded_media.csv": plan._write_excluded_media_csv,
+            "taxonomy_diff.yaml": plan._write_taxonomy_diff,
+        }
+        for name, writer in writers.items():
+            with self.subTest(name), self.assertRaises(OSError):
+                writer([], self.base / "linked" / name)
+        self.assertEqual(list(self.outside.iterdir()), [])
+
+        real = self.base / "real"
+        real.mkdir()
+        target = self.outside / "target.csv"
+        target.write_text("outside", encoding="utf-8")
+        (real / "migration_plan.csv").symlink_to(target)
+        with self.assertRaises(OSError):
+            plan._write_migration_plan_csv([], real / "migration_plan.csv")
+        self.assertEqual(target.read_text(encoding="utf-8"), "outside")
+
+        plan._write_content_review_csv([], real / "needs_content_review.csv")
+        self.assertEqual((real / "needs_content_review.csv").stat().st_mode & 0o777, 0o600)
+
+    def test_sync_log_refuses_symlinked_log_file(self) -> None:
+        """Sync logs are not written through a symlink."""
+        target = self.outside / "log.txt"
+        target.write_text("outside", encoding="utf-8")
+        (self.base / "sync.log").symlink_to(target)
+        with self.assertRaises(OSError):
+            sync._write_log(self.base / "sync.log", "content")
+        self.assertEqual(target.read_text(encoding="utf-8"), "outside")
+
+    def test_folder_bundle_with_symlink_is_not_copied(self) -> None:
+        """An opaque bundle containing a symlink is refused without leaving staging files."""
+        secret = self.outside / "secret.txt"
+        secret.write_text("secret", encoding="utf-8")
+        bundle = self.base / "doc.asice"
+        (bundle / "META-INF").mkdir(parents=True)
+        (bundle / "mimetype").write_text("application/vnd.etsi.asic-e+zip", encoding="utf-8")
+        (bundle / "META-INF" / "leak.txt").symlink_to(secret)
+        dest = self.base / "vault" / "doc.asice"
+        dest.parent.mkdir()
+        with self.assertRaises(apply.fs_safe.UnsafePathError):
+            apply._copy_folder_bundle(bundle, dest)
+        self.assertEqual(list(dest.parent.iterdir()), [])
+
+        symlinked_root = self.base / "linked.asice"
+        symlinked_root.symlink_to(bundle, target_is_directory=True)
+        with self.assertRaises(apply.fs_safe.UnsafePathError):
+            apply._copy_folder_bundle(symlinked_root, dest)
+        self.assertEqual(list(dest.parent.iterdir()), [])
+
+        (bundle / "META-INF" / "leak.txt").unlink()
+        (bundle / "META-INF").chmod(0o555)
+        self.addCleanup((bundle / "META-INF").chmod, 0o755)
+        existing = self.base / "vault" / "existing.asice"
+        existing.write_text("keep me", encoding="utf-8")
+        with self.assertRaises(FileExistsError):
+            apply._copy_folder_bundle(bundle, existing)
+        self.assertEqual(existing.read_text(encoding="utf-8"), "keep me")
+        self.assertEqual([item.name for item in dest.parent.iterdir()], ["existing.asice"])
+
+        existing.unlink()
+        apply._copy_folder_bundle(bundle, dest)
+        self.assertTrue((dest / "mimetype").is_file())
+        self.assertEqual([item.name for item in dest.parent.iterdir()], ["doc.asice"])
+        self.addCleanup((dest / "META-INF").chmod, 0o755)
+
+    def test_ordinary_file_copy_stages_verifies_and_publishes_exclusively(self) -> None:
+        """Ordinary copies reject concurrent destinations and leave nothing on hash mismatch."""
+        source = self.base / "source.txt"
+        source.write_bytes(b"real content")
+        digest = hashlib.sha256(b"real content").hexdigest()
+        dest_dir = self.base / "vault_files"
+        dest_dir.mkdir()
+        dest = dest_dir / "source.txt"
+        row = db.FileRecord(
+            source_id="work",
+            source_path=str(source),
+            file_name=source.name,
+            ext="txt",
+            size_bytes=len(b"real content"),
+            sha256=digest,
+        )
+
+        # Hash mismatch must leave neither `dest` nor any staging directory behind.
+        bad_row = db.FileRecord(**{**row.__dict__, "sha256": "0" * 64})
+        notes: list[str] = []
+        self.assertFalse(apply._copy_ordinary_file(bad_row, dest, "copy", notes))
+        self.assertTrue(any("integrity mismatch" in note for note in notes))
+        self.assertEqual(list(dest_dir.iterdir()), [])
+
+        # Concurrent file created at `dest` must survive both copy and clone modes.
+        dest.write_bytes(b"concurrent")
+        for mode in ("copy", "clone"):
+            with self.subTest(mode=mode):
+                with self.assertRaises(FileExistsError):
+                    apply._copy_ordinary_file(row, dest, mode, [])
+                self.assertEqual(dest.read_bytes(), b"concurrent")
+                self.assertEqual([item.name for item in dest_dir.iterdir()], ["source.txt"])
+
+        # Clean destination publishes the verified file and removes staging directory.
+        dest.unlink()
+        self.assertTrue(apply._copy_ordinary_file(row, dest, "copy", []))
+        self.assertEqual(dest.read_bytes(), b"real content")
+        self.assertEqual([item.name for item in dest_dir.iterdir()], ["source.txt"])
 
 
 class RclonePasswordCommandTests(unittest.TestCase):
