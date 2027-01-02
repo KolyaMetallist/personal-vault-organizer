@@ -833,6 +833,23 @@ class PassportReviewTests(unittest.TestCase):
         self.assertFalse((self.vault / "identity" / "correspondence").exists())
         self.assertTrue(all(record.target_rel_path == "identity/passport" for record in db.iter_all(self.conn)))
 
+    def test_content_review_rejects_eligible_files_added_after_review(self) -> None:
+        """Apply refuses a stale manifest when an eligible file appeared in an unchanged folder."""
+        paths = self._document_pair()
+        review = self.base / "stale.json"
+        passport_review.create_review(self.conn, self.config, "identity/passport", review, content_review=True)
+        manifest = json.loads(review.read_text())
+        for entry in manifest["entries"]:
+            entry["suggested_folder"] = "identity/correspondence"
+        review.write_text(json.dumps(manifest))
+        extra = self.vault / "identity" / "passport" / "2024-02-03_Extra.pdf"
+        extra.write_bytes(b"extra")
+        (self.base / "originals" / extra.name).write_bytes(b"extra")
+        self._record(extra)
+        with self.assertRaisesRegex(passport_review.PassportReviewError, "changed since review"):
+            passport_review.apply_review(self.conn, self.config, review, execute=True)
+        self.assertTrue(all(path.is_file() for path in paths))
+
     def test_document_pair_rechecks_index_before_moving(self) -> None:
         """A pair that becomes signed or changes under the write lock is never moved."""
         paths = self._document_pair()
@@ -848,7 +865,7 @@ class PassportReviewTests(unittest.TestCase):
             passport_review.apply_review(self.conn, self.config, review, execute=True)
         db.update_fields(self.conn, record.id, is_signed_immutable=False)
         pairs = passport_review._movable_document_pairs(self.conn)
-        with patch.object(passport_review, "_movable_document_pairs", side_effect=[pairs, {}]):
+        with patch.object(passport_review, "_movable_document_pairs", side_effect=[pairs, pairs, {}]):
             with self.assertRaisesRegex(passport_review.PassportReviewError, "changed during apply"):
                 passport_review.apply_review(self.conn, self.config, review, execute=True)
         self.assertTrue(all(path.is_file() for path in paths))

@@ -756,6 +756,7 @@ def _verify_scope_unchanged(
     actual_paths: set[Path] = set()
     for folder_rel, new_rel in folder_roots.items():
         if content_review and folder_rel == new_rel:
+            _verify_content_scope_unchanged(conn, root, folder_rel, listed_paths)
             continue
         for path in _checked_path(root, folder_rel).rglob("*"):
             if path.is_symlink():
@@ -777,6 +778,20 @@ def _verify_scope_unchanged(
             not plan["moved"] and intermediate.exists() and intermediate.relative_to(root) not in source_paths
         ):
             raise PassportReviewError(f"Suggested file already exists: {plan['new_rel']}")
+
+
+def _verify_content_scope_unchanged(
+    conn: sqlite3.Connection, root: Path, folder_rel: Path, listed_paths: set[Path]
+) -> None:
+    """Confirm a folder kept in place still has exactly the eligible files the content review listed."""
+    try:
+        eligible, _ = _collect_eligible_files(conn, root, _checked_path(root, folder_rel), content_review=True)
+    except PassportReviewError as exc:
+        raise PassportReviewError(f"Folder contents changed since review: {exc}") from exc
+    current = {path.relative_to(root) for path in eligible}
+    reviewed = {path for path in listed_paths if folder_rel in path.parents}
+    if current != reviewed:
+        raise PassportReviewError("Folder contents changed since review; create a fresh content review report")
 
 
 def _execute_passport_moves(
