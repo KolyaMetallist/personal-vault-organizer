@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import sqlite3
+import stat
 import subprocess
+import tempfile
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
@@ -191,25 +194,139 @@ def _is_folder_bundle(row: db.FileRecord) -> bool:
     return Path(row.source_path).is_dir()
 
 
-def _reject_symlinks_in_tree(root: Path) -> None:
-    """Refuse a directory tree that is, or contains, a symbolic link."""
-    if root.is_symlink():
-        raise fs_safe.UnsafePathError(f"Refusing a symlinked bundle: {root}")
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        for name in (*dirnames, *filenames):
-            if Path(dirpath, name).is_symlink():
-                raise fs_safe.UnsafePathError(f"Refusing a bundle that contains a symlink: {Path(dirpath, name)}")
+def _copy_regular_file_at(source_fd: int, entry_name: str, dest: Path, created_files: list[Path]) -> None:
+    """Copy one regular file relative to `source_fd` without following symlinks."""
+    try:
+        src_fd = os.open(
+            entry_name,
+            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0),
+            dir_fd=source_fd,
+        )
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise fs_safe.UnsafePathError(f"Refusing a bundle that contains a symlink: {entry_name}") from exc
+        raise
+    dst_fd = -1
+    try:
+        src_stat = os.fstat(src_fd)
+        if not stat.S_ISREG(src_stat.st_mode):
+            raise fs_safe.UnsafePathError(f"Refusing a non-regular bundle entry: {entry_name}")
+        dst_fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        created_files.append(dest)
+        with os.fdopen(src_fd, "rb") as src_handle, os.fdopen(dst_fd, "wb") as dst_handle:
+            src_fd = -1
+            dst_fd = -1
+            shutil.copyfileobj(src_handle, dst_handle)
+            with suppress(OSError):
+                os.utime(dst_handle.fileno(), ns=(src_stat.st_atime_ns, src_stat.st_mtime_ns))
+            with suppress(OSError):
+                os.fchmod(dst_handle.fileno(), stat.S_IMODE(src_stat.st_mode))
+    finally:
+        if dst_fd != -1:
+            os.close(dst_fd)
+        if src_fd != -1:
+            os.close(src_fd)
+
+
+def _copy_dir_tree_no_symlinks(
+    source_fd: int,
+    dest_dir: Path,
+    created_files: list[Path],
+    created_dirs: list[Path],
+    dir_metadata: list[tuple[Path, os.stat_result]],
+) -> None:
+    """Recursively copy real directories and regular files via `source_fd`."""
+    src_stat = os.fstat(source_fd)
+    with os.scandir(source_fd) as entries:
+        for entry in entries:
+            child_stat = os.stat(entry.name, dir_fd=source_fd, follow_symlinks=False)
+            if stat.S_ISLNK(child_stat.st_mode):
+                raise fs_safe.UnsafePathError(f"Refusing a bundle that contains a symlink: {entry.name}")
+            target = dest_dir / entry.name
+            if stat.S_ISDIR(child_stat.st_mode):
+                try:
+                    child_fd = os.open(
+                        entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=source_fd
+                    )
+                except OSError as exc:
+                    if exc.errno == errno.ELOOP:
+                        raise fs_safe.UnsafePathError(
+                            f"Refusing a bundle that contains a symlink: {entry.name}"
+                        ) from exc
+                    raise
+                try:
+                    target.mkdir(mode=0o700)
+                    created_dirs.append(target)
+                    _copy_dir_tree_no_symlinks(child_fd, target, created_files, created_dirs, dir_metadata)
+                finally:
+                    os.close(child_fd)
+            elif stat.S_ISREG(child_stat.st_mode):
+                _copy_regular_file_at(source_fd, entry.name, target, created_files)
+            else:
+                raise fs_safe.UnsafePathError(f"Refusing a non-regular bundle entry: {entry.name}")
+    dir_metadata.append((dest_dir, src_stat))
+
+
+def _cleanup_staged_bundle(created_files: list[Path], created_dirs: list[Path], staging_dir: Path) -> None:
+    """Remove only files and directories created in the isolated staging directory."""
+    for directory in created_dirs:
+        with suppress(OSError):
+            os.chmod(directory, 0o700)
+    for file_path in reversed(created_files):
+        with suppress(OSError):
+            os.unlink(file_path)
+    for directory in reversed(created_dirs):
+        with suppress(OSError):
+            os.rmdir(directory)
+    with suppress(OSError):
+        os.rmdir(staging_dir)
 
 
 def _copy_folder_bundle(source: Path, dest: Path) -> None:
-    """Copy an opaque folder bundle without following or keeping any symbolic link."""
-    _reject_symlinks_in_tree(source)
-    shutil.copytree(source, dest, symlinks=True)
+    """Stage an opaque folder bundle without symlinks and move it into `dest` exclusively."""
+    if source.is_symlink():
+        raise fs_safe.UnsafePathError(f"Refusing a symlinked bundle: {source}")
     try:
-        _reject_symlinks_in_tree(dest)
-    except fs_safe.UnsafePathError:
-        shutil.rmtree(dest)
+        source_fd = os.open(source, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise fs_safe.UnsafePathError(f"Refusing a symlinked bundle: {source}") from exc
         raise
+
+    created_files: list[Path] = []
+    created_dirs: list[Path] = []
+    dir_metadata: list[tuple[Path, os.stat_result]] = []
+    staging_dir: Path | None = None
+    moved = False
+    try:
+        staging_dir = Path(tempfile.mkdtemp(prefix=".vault-bundle-", dir=dest.parent))
+        staged = staging_dir / "bundle"
+        staged.mkdir(mode=0o700)
+        created_dirs.append(staged)
+        _copy_dir_tree_no_symlinks(source_fd, staged, created_files, created_dirs, dir_metadata)
+        for path, src_stat in dir_metadata:
+            with suppress(OSError):
+                os.utime(path, ns=(src_stat.st_atime_ns, src_stat.st_mtime_ns))
+            if path != staged:
+                with suppress(OSError):
+                    os.chmod(path, stat.S_IMODE(src_stat.st_mode))
+        fs_safe.exclusive_move(staged, dest)
+        moved = True
+    except BaseException:
+        if staging_dir is not None and not moved:
+            _cleanup_staged_bundle(created_files, created_dirs, staging_dir)
+        raise
+    finally:
+        os.close(source_fd)
+
+    root_stat = dir_metadata[-1][1]
+    with suppress(OSError):
+        os.utime(dest, ns=(root_stat.st_atime_ns, root_stat.st_mtime_ns))
+    with suppress(OSError):
+        os.chmod(dest, stat.S_IMODE(root_stat.st_mode))
+    if staging_dir is not None:
+        with suppress(OSError):
+            staging_dir.rmdir()
 
 
 def _copy_ordinary_file(row: db.FileRecord, dest: Path, mode: str, notes: list[str]) -> bool:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import re
 import sqlite3
@@ -826,9 +827,12 @@ def _execute_passport_moves(
     created_dirs: list[Path] = []
 
     def move(source: Path, destination: Path) -> None:
-        if destination.exists() or destination.is_symlink():
-            raise PassportReviewError(f"Rename destination appeared during apply: {destination}")
-        source.rename(destination)
+        try:
+            fs_safe.exclusive_move(source, destination)
+        except OSError as exc:
+            if exc.errno in (errno.EEXIST, errno.ENOTEMPTY, errno.EISDIR):
+                raise PassportReviewError(f"Rename destination appeared during apply: {destination}") from exc
+            raise
         moves.append((source, destination))
 
     try:
@@ -897,10 +901,8 @@ def _execute_passport_moves(
         rollback_errors: list[str] = []
         for source, destination in reversed(moves):
             try:
-                if not destination.exists() or source.exists():
-                    raise OSError(f"Cannot restore {source}")
-                destination.rename(source)
-            except OSError as rollback_error:
+                fs_safe.exclusive_move(destination, source)
+            except (OSError, RuntimeError) as rollback_error:
                 rollback_errors.append(str(rollback_error))
         for directory in reversed(created_dirs):
             try:

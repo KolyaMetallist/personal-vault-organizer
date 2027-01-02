@@ -519,7 +519,7 @@ class GeneratedOutputSymlinkTests(unittest.TestCase):
         self.assertEqual(target.read_text(encoding="utf-8"), "outside")
 
     def test_folder_bundle_with_symlink_is_not_copied(self) -> None:
-        """An opaque bundle containing a symlink is refused before any copy."""
+        """An opaque bundle containing a symlink is refused without leaving staging files."""
         secret = self.outside / "secret.txt"
         secret.write_text("secret", encoding="utf-8")
         bundle = self.base / "doc.asice"
@@ -530,11 +530,29 @@ class GeneratedOutputSymlinkTests(unittest.TestCase):
         dest.parent.mkdir()
         with self.assertRaises(apply.fs_safe.UnsafePathError):
             apply._copy_folder_bundle(bundle, dest)
-        self.assertFalse(dest.exists())
+        self.assertEqual(list(dest.parent.iterdir()), [])
+
+        symlinked_root = self.base / "linked.asice"
+        symlinked_root.symlink_to(bundle, target_is_directory=True)
+        with self.assertRaises(apply.fs_safe.UnsafePathError):
+            apply._copy_folder_bundle(symlinked_root, dest)
+        self.assertEqual(list(dest.parent.iterdir()), [])
 
         (bundle / "META-INF" / "leak.txt").unlink()
+        (bundle / "META-INF").chmod(0o555)
+        self.addCleanup((bundle / "META-INF").chmod, 0o755)
+        existing = self.base / "vault" / "existing.asice"
+        existing.write_text("keep me", encoding="utf-8")
+        with self.assertRaises(FileExistsError):
+            apply._copy_folder_bundle(bundle, existing)
+        self.assertEqual(existing.read_text(encoding="utf-8"), "keep me")
+        self.assertEqual([item.name for item in dest.parent.iterdir()], ["existing.asice"])
+
+        existing.unlink()
         apply._copy_folder_bundle(bundle, dest)
         self.assertTrue((dest / "mimetype").is_file())
+        self.assertEqual([item.name for item in dest.parent.iterdir()], ["doc.asice"])
+        self.addCleanup((dest / "META-INF").chmod, 0o755)
 
 
 class RclonePasswordCommandTests(unittest.TestCase):

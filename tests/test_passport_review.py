@@ -815,17 +815,17 @@ class PassportReviewTests(unittest.TestCase):
         for entry in manifest["entries"]:
             entry["suggested_folder"] = "identity/correspondence"
         review.write_text(json.dumps(manifest))
-        original_rename = Path.rename
+        original_move = passport_review.fs_safe.exclusive_move
         failed = False
 
-        def fail_second_destination(source: Path, destination: Path) -> Path:
+        def fail_second_destination(source: Path, destination: Path) -> None:
             nonlocal failed
             if not failed and destination.parent.name == "correspondence" and destination.suffix == ".pdf":
                 failed = True
                 raise OSError("simulated failure")
-            return original_rename(source, destination)
+            original_move(source, destination)
 
-        with patch.object(Path, "rename", autospec=True, side_effect=fail_second_destination):
+        with patch.object(passport_review.fs_safe, "exclusive_move", side_effect=fail_second_destination):
             with self.assertRaisesRegex(passport_review.PassportReviewError, "rolled back"):
                 passport_review.apply_review(self.conn, self.config, review, execute=True)
         self.assertTrue(failed)
@@ -927,6 +927,33 @@ class PassportReviewTests(unittest.TestCase):
         self.assertEqual(db.get_by_id(self.conn, record.id).target_file_name, "Old_name.txt")
         self.assertEqual(index_recovery.recover(self.conn, self.config, snapshot, mapping, execute=True), 1)
         self.assertEqual(db.get_by_id(self.conn, record.id).target_file_name, copy.name)
+
+    def test_apply_uses_exclusive_move_and_rejects_concurrent_destination(self) -> None:
+        """A file created concurrently at the destination is preserved and triggers rollback."""
+        original = self.folder / "2024-02-03_IMG_1234.txt"
+        original.write_bytes(b"original content")
+        self._record(original)
+        review = self.base / "concurrent.json"
+        passport_review.create_review(self.conn, self.config, "identity/passport", review, content_review=True)
+        manifest = json.loads(review.read_text())
+        target = self.folder / "2024-02-03_Renamed.txt"
+        manifest["entries"][0]["suggested_file_name"] = target.name
+        review.write_text(json.dumps(manifest))
+
+        real_move = passport_review.fs_safe.exclusive_move
+
+        def race_destination(src: Path, dst: Path) -> None:
+            if dst == target:
+                dst.write_bytes(b"concurrent file")
+            real_move(src, dst)
+
+        with (
+            patch.object(passport_review.fs_safe, "exclusive_move", side_effect=race_destination),
+            self.assertRaisesRegex(passport_review.PassportReviewError, "Rename destination appeared during apply"),
+        ):
+            passport_review.apply_review(self.conn, self.config, review, execute=True)
+        self.assertEqual(target.read_bytes(), b"concurrent file")
+        self.assertEqual(original.read_bytes(), b"original content")
 
     def test_regular_apply_refuses_to_overwrite_existing_copy(self) -> None:
         """A stale or conflicting plan leaves existing bytes and row status untouched."""
