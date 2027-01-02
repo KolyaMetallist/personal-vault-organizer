@@ -113,6 +113,17 @@ class RecognitionConfig(BaseModel):
     use_rapidocr: bool = False
 
 
+def _validate_relative_target_root(value: str) -> str:
+    """Require a safe relative POSIX subdirectory without traversal or control characters."""
+    if not value.strip() or any(ord(char) < 32 for char in value):
+        raise ValueError("target_root must be a non-empty relative POSIX path")
+    validate_relative_path(value, label="target_root")
+    return value
+
+
+RelativeTargetRoot = Annotated[str, Field(min_length=1), AfterValidator(_validate_relative_target_root)]
+
+
 class _BaseSyncTarget(BaseModel):
     """Shared optional flags across all sync target kinds."""
 
@@ -127,14 +138,14 @@ class RcloneSyncTarget(_BaseSyncTarget):
 
     kind: Literal["rclone"] = "rclone"
     rclone_remote: str = Field(min_length=1)
-    target_root: str = Field(min_length=1)
+    target_root: RelativeTargetRoot
     source_path: str | None = None
     ignore_case: bool = False
 
-    @field_validator("rclone_remote", "target_root")
+    @field_validator("rclone_remote")
     @classmethod
     def _non_blank(cls, value: str) -> str:
-        """Reject whitespace-only remote or target strings."""
+        """Reject whitespace-only remote strings."""
         if not value.strip():
             raise ValueError("must be a non-empty string")
         return value
@@ -145,12 +156,12 @@ class MountSyncTarget(_BaseSyncTarget):
 
     kind: Literal["mount"] = "mount"
     mount_path: str = Field(min_length=1)
-    target_root: str = Field(min_length=1)
+    target_root: RelativeTargetRoot
 
-    @field_validator("mount_path", "target_root")
+    @field_validator("mount_path")
     @classmethod
     def _non_blank(cls, value: str) -> str:
-        """Reject whitespace-only mount or target strings."""
+        """Reject whitespace-only mount strings."""
         if not value.strip():
             raise ValueError("must be a non-empty string")
         return value

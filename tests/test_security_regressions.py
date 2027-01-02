@@ -11,7 +11,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from pydantic import ValidationError
+
 from scripts.core import cli, common, db, plan, sync
+from scripts.core.domain.schemas import MountSyncTarget, RcloneSyncTarget, SshSyncTarget, VaultConfig
 from scripts.core.services import apply
 
 
@@ -420,6 +423,54 @@ class SyncSecurityRegressionTests(unittest.TestCase):
         self.assertIn("--checksum", cmd)
         self.assertIn("--no-perms", cmd)
         self.assertIn("--dry-run", cmd)
+
+    def test_relative_target_root_rejects_unsafe_paths_and_keeps_ssh_absolute(self) -> None:
+        """Schema validation and sync dispatch reject unsafe relative target_root values."""
+        mount_path = self.root / "external"
+        mount_path.mkdir()
+        unsafe_values = (
+            "/abs/path",
+            "/",
+            "../escape",
+            "a/../b",
+            "..",
+            ".",
+            "./vault",
+            "a/./b",
+            "a/",
+            "a//b",
+            r"a\b",
+            "   ",
+            "vault\nother",
+            "vault\x00other",
+        )
+        targets = (
+            ("gdrive", {"rclone_remote": "remote"}, RcloneSyncTarget),
+            ("ext250", {"mount_path": str(mount_path)}, MountSyncTarget),
+        )
+        for target_name, base_cfg, model_cls in targets:
+            for valid_root in ("My Drive/PersonalVault_v1", "LABS"):
+                parsed = model_cls.model_validate({**base_cfg, "target_root": valid_root})
+                self.assertEqual(parsed.target_root, valid_root)
+
+            for bad_root in unsafe_values:
+                raw_target = {**base_cfg, "target_root": bad_root}
+                with self.subTest(target=target_name, target_root=bad_root):
+                    with self.assertRaises(ValidationError):
+                        model_cls.model_validate(raw_target)
+                    with self.assertRaises(ValidationError):
+                        VaultConfig(vault_root=str(self.root), sync_targets={target_name: raw_target})
+                    config = {**self.config, "sync_targets": {target_name: raw_target}}
+                    with (
+                        patch.object(sync, "_log_path_for", return_value=self.root / "sync.log"),
+                        patch.object(sync, "_run_sync_command") as run,
+                    ):
+                        result = sync.sync_target(config, target_name)
+                    self.assertIsNotNone(result.skipped_reason)
+                    run.assert_not_called()
+
+        ssh = SshSyncTarget(host="nas.example.lan", port=22, user="backup", remote_path="/volume1/Backups/Vault")
+        self.assertEqual(ssh.remote_path, "/volume1/Backups/Vault")
 
 
 class GeneratedOutputSymlinkTests(unittest.TestCase):

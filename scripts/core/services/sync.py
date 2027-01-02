@@ -276,10 +276,7 @@ def _sync_mount(vault_root: Path, target: str, spec: MountSyncTarget, execute: b
     mount_path = Path(spec.mount_path).expanduser()
     if not mount_path.is_dir():
         return _skip(target, "configured sync disk is not mounted")
-    target_root = PurePosixPath(spec.target_root)
-    if target_root.is_absolute() or ".." in target_root.parts or not target_root.parts:
-        return _skip(target, f"sync_targets.{target}.target_root must be a relative path")
-    dest = mount_path.joinpath(*target_root.parts)
+    dest = mount_path.joinpath(*PurePosixPath(spec.target_root).parts)
     cmd = ["rsync", "-av", "--checksum", "--no-perms"]
     if not execute:
         cmd.append("--dry-run")
