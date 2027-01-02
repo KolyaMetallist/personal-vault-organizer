@@ -503,6 +503,31 @@ class PendingJournalModel(BaseModel):
     moves: list[PendingJournalMove] = Field(min_length=1)
 
 
+class ReconcileEntryModel(BaseModel):
+    """Single missing-copy record inside a `reconcile-missing` review report."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: StrictInt = Field(ge=1)
+    sha256: StrictStr
+    vault_path: StrictStr = Field(min_length=1)
+
+    @field_validator("sha256")
+    @classmethod
+    def _valid_sha256(cls, value: str) -> str:
+        """Ensure digest is a lowercase 64-character hex string."""
+        if _SHA256_RE.fullmatch(value) is None:
+            raise ValueError("Invalid SHA-256 digest")
+        return value
+
+    @field_validator("vault_path")
+    @classmethod
+    def _valid_vault_path(cls, value: str) -> str:
+        """Ensure `vault_path` is a safe relative vault path."""
+        validate_relative_path(value, label="vault_path", reject_backslashes=False)
+        return value
+
+
 class ReconcileReportModel(BaseModel):
     """Schema validating a `reconcile-missing` review report."""
 
@@ -511,7 +536,7 @@ class ReconcileReportModel(BaseModel):
     version: Literal[1]
     vault_root: str
     folder: str
-    entries: list[dict[str, Any]]
+    entries: list[ReconcileEntryModel]
 
 
 class DuplicateExactGroupModel(BaseModel):

@@ -96,6 +96,37 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(db.get_by_id(self.conn, other.id).status, "applied")
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM suppressed_content").fetchone()[0], 0)
 
+    def test_malformed_review_entries_are_rejected_without_tombstones(self) -> None:
+        """Edited entries with missing keys, wrong types, or unsafe paths raise ReconcileError."""
+        missing = self._record("missing.txt", b"document")
+        reconcile.create_review(self.conn, self.config, "quarantine", self.report)
+        base = json.loads(self.report.read_text(encoding="utf-8"))
+        valid = base["entries"][0]
+        bad_entries: list[object] = [
+            "not-a-dict",
+            {key: value for key, value in valid.items() if key != "id"},
+            {key: value for key, value in valid.items() if key != "sha256"},
+            {key: value for key, value in valid.items() if key != "vault_path"},
+            {**valid, "id": str(valid["id"])},
+            {**valid, "id": True},
+            {**valid, "id": 0},
+            {**valid, "sha256": 123},
+            {**valid, "sha256": "NOT-A-SHA"},
+            {**valid, "sha256": valid["sha256"].upper()},
+            {**valid, "vault_path": None},
+            {**valid, "vault_path": ""},
+            {**valid, "vault_path": "/abs/file.txt"},
+            {**valid, "vault_path": "../escape.txt"},
+            {**valid, "extra": 1},
+        ]
+        for bad_entry in bad_entries:
+            with self.subTest(entry=bad_entry):
+                self.report.write_text(json.dumps({**base, "entries": [bad_entry]}), encoding="utf-8")
+                with self.assertRaisesRegex(reconcile.ReconcileError, "Invalid review report"):
+                    reconcile.apply_review(self.conn, self.config, self.report)
+        self.assertEqual(db.get_by_id(self.conn, missing.id).status, "applied")
+        self.assertFalse(db.has_suppressed_content(self.conn))
+
     def test_unsafe_review_path_is_rejected_before_index_changes(self) -> None:
         """A valid review must still be private and read through a link-free path."""
         missing = self._record("missing.txt", b"document")

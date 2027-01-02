@@ -140,7 +140,7 @@ def apply_review(conn: sqlite3.Connection, config: common.VaultConfigInput, repo
 
     with db.transaction(conn):
         current = _review_entries(conn, root, model.folder)
-        if current != model.entries:
+        if current != [entry.model_dump() for entry in model.entries]:
             raise ReconcileError("Missing files or index changed since review; create a new report")
         for item in current:
             db.record_deleted_copy(conn, item["id"], item["sha256"])
